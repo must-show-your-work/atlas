@@ -244,15 +244,18 @@ def atlasRefsHtml (name : Name) : MetaM Html := do
 to a proof body (e.g. giyf's progressive figure widgets that update as
 the cursor moves through proof steps). Called after `evalTacticSeq`
 inside `with_atlas_panels` with the target (kind, num), the enclosing
-decl name, the proof's tacticSeq syntax, and the **goal type as it was
-BEFORE the proof body ran** (= the theorem's conclusion post-binder-
-intro). The goal type is captured pre-elab because at hook time the
-proof is complete (no main goal) and the decl isn't yet in the env
-(can't be looked up by name). Default no-op. -/
+decl name, the proof's tacticSeq syntax, the **goal type at proof
+entry**, and the **MVarId of that initial goal**.
+
+Both the goal type and the mvar are captured pre-elab because at hook
+time the proof is complete (no main goal) and the decl isn't yet
+registered in the env. Using `mvar.withContext` inside the hook
+restores the LCtx as it was at proof entry — letting the consumer walk
+the hypotheses introduced by the theorem's Pi binders. -/
 initialize figureProgressionHookRef :
-    IO.Ref (String → String → Name → Lean.Syntax → Lean.Expr →
+    IO.Ref (String → String → Name → Lean.Syntax → Lean.Expr → Lean.MVarId →
             Elab.Tactic.TacticM Unit) ←
-  IO.mkRef (fun _ _ _ _ _ => pure ())
+  IO.mkRef (fun _ _ _ _ _ _ => pure ())
 
 /-- Per-step hook called BEFORE each tactic step inside `with_atlas_panels`.
 Fires with the current live `TacticM` state — so libraries can read the
@@ -299,18 +302,22 @@ def elabWithAtlasPanels : Tactic := fun stx => match stx with
     let perStep ← figureProgressionPerStepHookRef.get
     let kStr := k.getString
     let nStr := n.getString
-    -- Snapshot the proof entry's goal type BEFORE running any tactics.
-    -- After the for-loop completes there are no goals, and the in-flight
-    -- decl isn't yet registered in the env, so we wouldn't be able to
-    -- recover this type otherwise.
-    let initialGoalTy ← try (← Lean.Elab.Tactic.getMainGoal).getType
-                       catch _ => pure (Lean.mkConst ``True)
+    -- Snapshot the proof entry's goal mvar + type BEFORE running any
+    -- tactics. After the for-loop completes there are no goals, and the
+    -- in-flight decl isn't yet registered in env, so we wouldn't be
+    -- able to recover this state otherwise. The mvar lets consumers
+    -- restore the proof-entry LCtx via `mvar.withContext`.
+    let (initialGoalTy, initialMVar) ← try
+      let g ← Lean.Elab.Tactic.getMainGoal
+      pure (← g.getType, g)
+    catch _ =>
+      pure (Lean.mkConst ``True, ⟨.anonymous⟩)
     for step in tacticSeqSteps seq do
       try perStep kStr nStr step
       catch _ => pure ()
       evalTactic step
     let hook ← figureProgressionHookRef.get
-    hook kStr nStr declName seq initialGoalTy
+    hook kStr nStr declName seq initialGoalTy initialMVar
   | _ => throwUnsupportedSyntax
 
 /-- `#refs <name>` — display atlas references of `<name>` in the InfoView. -/

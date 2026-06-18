@@ -63,20 +63,60 @@ def run(cmd: list[str], **kwargs) -> int:
 # ---- Subcommands -----------------------------------------------------------
 
 def cmd_dump(args: argparse.Namespace) -> int:
-    """Run the full dump pipeline against the local lake project.
+    """Run the v2 commentary dump pipeline against the local lake project.
 
-    Orchestrates `lake build` → `lake exe dumpdecls` → `dumpimports` →
-    `run_dumptactics.py` → `ingest.py`. Writes dump JSON under
-    `<project>/blueprint/`, then ingests into the kuzu DB.
+    Phase 1 (#135) MVP scope: runs `lake exe dumpv2` from cwd to produce
+    `blueprint/commentary.json`, then `scripts/ingest.py` to load it into
+    the kuzu DB. The consumer's lakefile must declare a `dumpv2` exe that
+    wraps `Atlas.Dump.dumpCommentary` with the right target module — see
+    `high-tide/scripts/DumpV2.lean` for the canonical pattern.
 
-    --target <module> selects the library to dump (replaces hardcoded
-    `import Geometry` in the Lean dumpers — see the dumper-
-    parameterisation TODO).
-    --sha <SHA> tags the dump with a git SHA (defaults to
-    `git rev-parse HEAD`).
-    --watch re-runs on file change (not yet implemented).
+    Full v1 pipeline (`lake exe dumpdecls` + `dumpimports` + tactics +
+    ingest) is left for a future expansion; the v2 commentary path is
+    what gets us through Phase 1's MVP demonstration.
+
+    --target <module> is reserved for when the Lean dumper takes the
+    target module via CLI args; for now the consumer's dumpv2.lean
+    hardcodes its target.
     """
-    return stub("dump", args)
+    cwd = Path.cwd()
+    bp = cwd / "blueprint"
+    bp.mkdir(parents=True, exist_ok=True)
+    # 1. Build the consumer project so the Atlas + consumer modules are
+    # available to the dumper. We don't pass --silent so the build output
+    # is visible (useful when something's stale).
+    rc = run(["lake", "build"], cwd=cwd)
+    if rc != 0:
+        print("[atlas dump] lake build failed", file=sys.stderr)
+        return rc
+    # 2. Run the consumer's dumpv2 exe. Writes blueprint/commentary.json.
+    rc = run(["lake", "exe", "dumpv2"], cwd=cwd)
+    if rc != 0:
+        print(
+            "[atlas dump] `lake exe dumpv2` failed — make sure your "
+            "lakefile declares `lean_exe \"dumpv2\"` wrapping "
+            "Atlas.Dump.dumpCommentary. See high-tide/scripts/DumpV2.lean.",
+            file=sys.stderr,
+        )
+        return rc
+    # 3. Ensure ingest.py finds empty decls/modules placeholders for the
+    # v2-only path (it expects all three JSON inputs for the full pipeline).
+    # If the consumer has full dumps already (decls.json, modules.json),
+    # we leave them alone.
+    for placeholder in ("decls.json", "modules.json"):
+        p = bp / placeholder
+        if not p.exists():
+            p.write_text("[]")
+    # 4. Run ingest. The script lives in the atlas repo, so we invoke it
+    # by absolute path.
+    ingest_py = ATLAS_ROOT / "scripts" / "ingest.py"
+    rc = run([sys.executable, str(ingest_py)], cwd=cwd)
+    if rc != 0:
+        print("[atlas dump] ingest failed", file=sys.stderr)
+        return rc
+    print(f"[atlas dump] dump + ingest complete; DB at {bp}/graph.kuzu",
+          file=sys.stderr)
+    return 0
 
 
 def cmd_import(args: argparse.Namespace) -> int:

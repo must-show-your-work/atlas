@@ -24,10 +24,17 @@ from pathlib import Path
 import kuzu
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+import os
+
+# Consumer-project root: cwd at invocation, override via env. This lets
+# the atlas CLI invoke ingest.py from any consumer project (high-tide,
+# giyf, etc.) and have it write to the consumer's blueprint dir.
+PROJECT_ROOT = Path(os.environ.get("ATLAS_PROJECT_ROOT", os.getcwd())).resolve()
 BLUEPRINT_DIR = PROJECT_ROOT / "blueprint"
 DB_PATH = BLUEPRINT_DIR / "graph.kuzu"
-SCHEMA_PATH = PROJECT_ROOT / "scripts" / "schema.cypher"
+# Schema lives in the atlas repo, resolved from this script's location.
+ATLAS_ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_PATH = ATLAS_ROOT / "scripts" / "schema.cypher"
 
 
 def load_json(path: Path):

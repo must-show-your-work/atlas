@@ -212,12 +212,123 @@ def cmd_q(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
-    """Print one decl's metadata + commentary fields.
+    """Print one node's metadata from the kuzu DB.
 
-    `atlas show proposition 3.4`
-    `atlas show lemma 1.0.31`
+    Accepts either:
+      `atlas show <Lean.Ident>`       — v2 commentary external_target
+                                        or a Decl.name lookup
+      `atlas show <kind> <num>`       — v1 atlas-tagged decl by kind+num
+
+    Looks up a Commentary node first (by id = either the Lean name or
+    `<kind>/<num>`), then falls back to the Decl table. Prints whatever
+    matches.
     """
-    return stub("show", args)
+    import kuzu  # local import: only needed for this verb
+
+    cwd = Path.cwd()
+    db_path = cwd / "blueprint" / "graph.kuzu"
+    if not db_path.exists():
+        print(
+            f"[atlas show] no kuzu DB at {db_path}. "
+            f"Run `atlas dump --target <Module>` first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    # Parse positional args. argparse gives args.target as a list.
+    targets: list[str] = args.target or []
+    if not targets:
+        print("[atlas show] missing positional argument(s)", file=sys.stderr)
+        return 2
+
+    if len(targets) == 1:
+        ident = targets[0]
+        lookup_id = ident
+        lookup_decl_name = ident
+    elif len(targets) == 2:
+        kind, num = targets
+        ident = f"{kind} {num}"
+        lookup_id = f"{kind}/{num}"
+        # For two-arg form, decl name isn't directly the id; skip decl
+        # lookup unless the user passes a single arg.
+        lookup_decl_name = None
+    else:
+        print(
+            f"[atlas show] expected 1 or 2 positional arguments, got {len(targets)}",
+            file=sys.stderr,
+        )
+        return 2
+
+    db = kuzu.Database(str(db_path))
+    conn = kuzu.Connection(db)
+
+    # Try Commentary node first.
+    rs = conn.execute(
+        """
+        MATCH (c:Commentary)
+        WHERE c.id = $lid OR c.external_target = $lid
+        RETURN c.id, c.target_kind, c.target_num, c.external_target,
+               c.decl, c.page, c.page_end, c.display_name,
+               c.preface, c.notes, c.tags
+        """,
+        {"lid": lookup_id},
+    )
+    found_any = False
+    while rs.has_next():
+        found_any = True
+        row = rs.get_next()
+        (cid, tk, tn, ext, decl, pg, pg_end, name, preface, notes, tags) = row
+        print(f"=== Commentary: {cid} ===")
+        print(f"  target_kind     : {tk or '(none)'}")
+        print(f"  target_num      : {tn or '(none)'}")
+        print(f"  external_target : {ext or '(none)'}")
+        print(f"  decl            : {decl or '(none)'}")
+        if pg:
+            print(f"  page            : {pg}" + (f"–{pg_end}" if pg_end else ""))
+        if name:
+            print(f"  display_name    : {name}")
+        if preface:
+            print(f"  preface         : {preface}")
+        if notes:
+            print(f"  notes           : {notes}")
+        if tags:
+            print(f"  tags            : {tags}")
+        print()
+
+    # Then try Decl node, if a name lookup was requested.
+    if lookup_decl_name:
+        rs = conn.execute(
+            """
+            MATCH (d:Decl {name: $name})
+            RETURN d.name, d.kind, d.type_pp, d.namespace, d.file,
+                   d.line_start, d.line_end, d.atlas_kind,
+                   d.atlas_number, d.atlas_title
+            """,
+            {"name": lookup_decl_name},
+        )
+        while rs.has_next():
+            found_any = True
+            row = rs.get_next()
+            (name, k, tp, ns, fl, ls, le, ak, an, at) = row
+            print(f"=== Decl: {name} ===")
+            print(f"  kind           : {k or '(none)'}")
+            if ns:
+                print(f"  namespace      : {ns}")
+            if fl:
+                print(f"  file           : {fl}:{ls}-{le}")
+            if ak:
+                print(f"  atlas_kind     : {ak}")
+                print(f"  atlas_number   : {an or '(none)'}")
+                print(f"  atlas_title    : {at or '(none)'}")
+            if tp:
+                print(f"  type           : {tp}")
+            print()
+
+    if not found_any:
+        print(f"[atlas show] no Commentary or Decl found for `{ident}`",
+              file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_stats(args: argparse.Namespace) -> int:
@@ -308,9 +419,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_q.set_defaults(func=cmd_q)
 
     # show
-    p_show = sub.add_parser("show", help="print one decl's metadata")
-    p_show.add_argument("kind", help="atlas kind (proposition / lemma / ...)")
-    p_show.add_argument("num", help="atlas number (3.4, 1.0.31, B-1a, ...)")
+    p_show = sub.add_parser(
+        "show",
+        help="print one node's metadata from the kuzu DB",
+        description=(
+            "Look up by Lean ident (single arg, e.g. `Equiv.Perm`) "
+            "OR by atlas-tagged kind+num (two args, e.g. `lemma 1.0.31`)."
+        ),
+    )
+    p_show.add_argument(
+        "target",
+        nargs="+",
+        help="<Lean.Ident>  OR  <kind> <num>",
+    )
     p_show.set_defaults(func=cmd_show)
 
     # stats

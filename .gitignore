@@ -4,3 +4,7 @@ scripts/vendor
 
 __pycache__/
 *.pyc
+
+# atlas CLI auto-bootstrapped Python venv (kuzu, flask, …)
+.venv/
+blueprint/

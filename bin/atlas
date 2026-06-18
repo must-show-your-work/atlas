@@ -25,4 +25,21 @@ done
 script_dir="$( cd -P "$( dirname "$src" )" >/dev/null 2>&1 && pwd )"
 atlas_root="$( cd "$script_dir/.." >/dev/null 2>&1 && pwd )"
 
-exec python3 "$atlas_root/scripts/atlas.py" "$@"
+# Auto-bootstrap a Python venv at $atlas_root/.venv with kuzu, flask,
+# and anything else in requirements.txt. First-run cost is one
+# `python3 -m venv` + a `pip install`; subsequent invocations skip
+# straight to exec. Lives at $atlas_root/.venv so the consumer's
+# project root stays clean.
+venv_dir="$atlas_root/.venv"
+venv_py="$venv_dir/bin/python"
+req_file="$atlas_root/requirements.txt"
+if [ ! -x "$venv_py" ]; then
+  echo "[atlas] bootstrapping venv at $venv_dir (first-run setup)..." >&2
+  python3 -m venv "$venv_dir"
+  "$venv_dir/bin/pip" install --quiet --upgrade pip
+  if [ -r "$req_file" ]; then
+    "$venv_dir/bin/pip" install --quiet -r "$req_file"
+  fi
+fi
+
+exec "$venv_py" "$atlas_root/scripts/atlas.py" "$@"

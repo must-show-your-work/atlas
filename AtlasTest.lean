@@ -165,4 +165,36 @@ atlas exercise 2.0.4 :=
 
 example : True := «v2 no-type-ascription smoke test»
 
+/-! ## v2 multi-result `claims := by result ... result ... [/]` (#140 / Phase 3)
+
+Each `result` becomes its own atlas decl with auto-numbering. Parent
+decl is the conjunction. Intermediate `have`s pass through and are
+visible to subsequent results in the parent's conjunction proof.
+Explicit num overrides advance the counter past the explicit letter.
+-/
+
+-- Note: `result` tactic syntax is rewritten by the command elab, so
+-- the original positions look unreached/unused to Mathlib's tactic
+-- linters. AtlasTest doesn't import those linters, so they're not
+-- registered — consumers that do import Mathlib will need to disable
+-- `linter.unreachableTactic` / `linter.unusedTactic` for Phase 3 decls.
+atlas exercise 2.0.5 :=
+  name "v2 Phase 3 smoke test (parent)"
+  claims := by
+    result "First sub-claim" : True := trivial
+    result "Second sub-claim" : ∀ n : Nat, n + 0 = n := by intro n; simp
+    have intermediate : True := trivial
+    result 2.0.5.d "Explicit-num sub-claim — skips to .d" : True := trivial
+  [/]
+
+-- Parent is the conjunction:
+example : True ∧ (∀ n : Nat, n + 0 = n) ∧ True := «v2 Phase 3 smoke test (parent)»
+-- Sub-results are accessible by the uniform `ref <kind> <num>` form:
+example : True := ref exercise 2.0.5.a
+example : ∀ n : Nat, n + 0 = n := ref exercise 2.0.5.b
+example : True := ref exercise 2.0.5.d
+-- And by their French-quoted titles:
+example : True := «First sub-claim»
+example : ∀ n : Nat, n + 0 = n := «Second sub-claim»
+
 end AtlasTest

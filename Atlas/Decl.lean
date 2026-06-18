@@ -1,38 +1,40 @@
 /-
-Atlas/Decl.lean — v2 unified `atlas <kind> <num> := …` decl form (#137).
+Atlas/Decl.lean — v2 unified `atlas <kind> <num> := …` decl form.
 
-Phase 2 (#137) scope: body-bearing forms only (theorem/lemma/exercise/
-definition/etc.). Axiom form deferred to a follow-up.
-
-Surface syntax:
+**Phase 2 (#137)** — single-result body:
 
   atlas exercise 1.2.B.a :=
-    name "Show that the invertible elements of Mor(A,A) form a group"
-    page 26                            -- or `pages 26..27`
+    name "..."
     preface "..."
     tags ["..."]
-    aliases [foo, bar 1.2.3]
-    notes "..."
     claims (A : C) : T := body
     [/]
 
-The `claims` keyword introduces the decl signature + body in a single
-shot. Phase 3 (#140) will extend it to support multi-result blocks.
+The optional `: T` defaults to `True` when omitted.
+
+**Phase 3 (#140)** — multi-result inner DSL:
+
+  atlas exercise 1.2.B :=
+    name "..."
+    claims := by
+      result "First sub-claim" : T_a := body_a
+      result "Second sub-claim" : T_b := by tac ; tac
+      have h : T_h := body_h    -- intermediate; visible to later results
+      result 1.2.B.d "Override" : T_d := by ... -- explicit num; advances counter
+    [/]
+
+The parent decl (`1.2.B`) becomes the **conjunction** `T_a ∧ T_b ∧ T_d`,
+proved by a single tactic block that runs each result's body as a
+`have` (so subsequent results see prior results + intermediate haves
+in scope) and closes with `exact ⟨...⟩`. Each sub-result also gets a
+standalone decl (`1.2.B.a`, `1.2.B.b`, `1.2.B.d`) projected from the
+parent. Auto-numbering: a, b, c, ...; explicit overrides advance the
+counter past the explicit letter (so after explicit `d`, next auto is
+`e`).
 
 Per-kind dispatch:
   exercise / lemma / theorem / proposition / corollary / ... → theorem
   definition                                                → def
-
-Metadata flows into `atlasCommentaryExt` keyed by `(targetKind,
-targetNum)`. The `[/]` terminator is always optional.
-
-**Implementation note**: this file delegates command-syntax synthesis
-to the existing `expandAtlasTheorem` / `expandAtlasDef` helpers in
-Atlas/Command.lean. Trying to write equivalent macro-quotes locally
-ran into a parser collision between `@[atlas …]` and `Atlas.Commentary`'s
-`atlas commentary for …` scoped syntax — reusing the helpers (which
-live in a file that doesn't import Atlas.Commentary) sidesteps it
-cleanly and DRYs the code besides.
 -/
 
 import Lean
@@ -46,19 +48,29 @@ open Lean Elab Command
 
 namespace Atlas
 
-/-! ## Phase 2 syntax declaration -/
+/-! ## Phase 3 `result` syntax
 
--- The `: type` ascription on `claims` is optional. When omitted the
--- type defaults to `True`. The single-result-with-type form
--- `claims : T := body` and the no-type form `claims := body` are both
--- shortcuts that Phase 3's `result`-based block syntax will subsume.
+Registered as a `tactic` so it parses inside `by <tacticSeq>`, but the
+elaborator stub errors at tactic-elab time — the actual processing
+happens in `elabAtlasDecl` when it walks the claims block at command
+level. -/
+
+scoped syntax (name := atlasResultTac)
+  "result" (ppSpace atlasNumLit)? (ppSpace str)? " : " term " := " term : tactic
+
+@[tactic atlasResultTac]
+def elabAtlasResultStub : Lean.Elab.Tactic.Tactic := fun _ =>
+  throwError "atlas `result`: only valid directly inside an `atlas … claims := by …` block"
+
+/-! ## Phase 2/3 unified decl syntax -/
+
 scoped syntax (name := atlasDecl)
   (docComment)? "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
     "claims" (ppSpace bracketedBinder)* (":" term)? ":=" term
     ("[/]")?  : command
 
-/-! ## Metadata-field processing -/
+/-! ## Metadata-field processing (shared by Phase 2 and Phase 3) -/
 
 private def isDefKindV2 (kind : String) : Bool := kind == "definition"
 
@@ -128,44 +140,209 @@ private def buildBlockFromFields
     suppressed      := suppressed_
   }
 
-/-! ## Top-level elaborator -/
+/-! ## Phase 3 helpers -/
 
-@[command_elab atlasDecl]
-def elabAtlasDecl : CommandElab := fun stx => do
-  -- Layout: [0] doc? [1] "atlas" [2] kindIdent [3] numLit [4] ":="
-  --         [5] fields* [6] "claims" [7] binders* [8] (":" term)?
-  --         [9] ":=" [10] body [11] terminator?
-  let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
-    let s := stx[0]
-    if s.getNumArgs == 0 then none
-    else some ⟨s[0]⟩
-  let kind := stx[2].getId.toString
-  let numStr ← match atlasNumToString? stx[3] with
-    | some s => pure s
-    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
-  if kind == "axiom" then
-    throwError "atlas axiom: axiom form not yet implemented in v2 decl macro \
-                (Phase 2 deferred)."
-  let fields := stx[5].getArgs
-  let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
-    stx[7].getArgs.map fun s => ⟨s⟩
-  -- `(: term)?` is at stx[8]. When present it's a node with two children
-  -- (`:` and the term). When absent it's empty — default to True.
-  let ty : Term ← do
-    let tyGroup := stx[8]
-    if tyGroup.getNumArgs == 0 then
-      liftMacroM `(True)
-    else
-      pure ⟨tyGroup[1]⟩
-  let body : Term := ⟨stx[10]⟩
+private structure ResultMeta where
+  subNum  : String
+  letter? : Option Char
+  name?   : Option String
+  ty      : Term
+  origStx : Syntax
+  deriving Inhabited
+
+/-- Try to extract a single trailing lowercase letter from an explicit
+    atlas num, assuming it sits one segment below `parent`. Used to
+    advance the auto-numbering counter past an explicit `1.2.B.d`. -/
+private def parseLetterSuffix? (parent explicit : String) : Option Char :=
+  let dotted := parent ++ "."
+  if dotted.length + 1 == explicit.length ∧
+     (explicit.take dotted.length) == dotted then
+    let suffix := explicit.drop dotted.length
+    let c := suffix.front
+    if 'a' ≤ c ∧ c ≤ 'z' then some c else none
+  else none
+
+private def letterFromIndex (n : Nat) : Char :=
+  Char.ofNat (n + 'a'.toNat)
+
+/-- Extract the direct tactic children of a `tacticSeq` node. Handles
+    indented and bracketed forms; filters out separator atoms. -/
+private def tacticsOfSeq (tacs : Syntax) : Array Syntax := Id.run do
+  let inner := tacs[0]
+  let listNode :=
+    if inner.getKind == ``Lean.Parser.Tactic.tacticSeqBracketed then inner[1]
+    else inner[0]
+  return listNode.getArgs.filter fun s => !s.isAtom
+
+/-- Walk a tacticSeq's direct children, classify each as either a
+    `result` node or a pass-through. Returns the collected result
+    metadata, a transformed tactic list where each `result` has been
+    replaced by `have «subNum» : ty := wrappedBody`, and the index of
+    each result's have-tactic in that list. -/
+private def processClaimsTactics
+    (parentNum kind : String) (tacs : Array Syntax)
+    : CommandElabM (Array ResultMeta × Array (TSyntax `tactic) × Array Nat) := do
+  let mut metas    : Array ResultMeta := #[]
+  let mut newTacs  : Array (TSyntax `tactic) := #[]
+  let mut indices  : Array Nat := #[]
+  let mut counter  : Nat := 0
+  for tac in tacs do
+    if tac.getKind != ``atlasResultTac then
+      newTacs := newTacs.push ⟨tac⟩
+      continue
+    -- Layout: [0] "result" [1] (atlasNumLit)? [2] (str)? [3] ":" [4] type [5] ":=" [6] body
+    let numNode  := tac[1]
+    let nameNode := tac[2]
+    let ty   : Term := ⟨tac[4]⟩
+    let body : Term := ⟨tac[6]⟩
+    let mkAuto : Nat → String × Option Char := fun n =>
+      let l := letterFromIndex n
+      (s!"{parentNum}.{l}", some l)
+    let (subNum, letter?) ←
+      if numNode.getNumArgs == 0 then
+        let r := mkAuto counter
+        counter := counter + 1
+        pure r
+      else
+        let raw := numNode[0]
+        match atlasNumToString? raw with
+        | none => throwErrorAt raw "atlas result: malformed sub-number"
+        | some s =>
+          let l? := parseLetterSuffix? parentNum s
+          if let some l := l? then
+            let idx := l.toNat - 'a'.toNat
+            counter := max counter (idx + 1)
+          pure (s, l?)
+    let name? : Option String ←
+      if nameNode.getNumArgs == 0 then pure none
+      else
+        match nameNode[0].isStrLit? with
+        | some s => pure (some s)
+        | none   => throwErrorAt nameNode "atlas result: expected string literal for name"
+    let kindLit := Syntax.mkStrLit kind
+    let numLit  := Syntax.mkStrLit subNum
+    let wrappedBody : Term ← liftMacroM <| match body with
+      | `(by $bodyTacs:tacticSeq) =>
+          `(by with_atlas_panels $kindLit $numLit $bodyTacs)
+      | _ =>
+          `(by with_atlas_panels $kindLit $numLit exact $body)
+    let localIdent := mkIdent (Name.mkSimple subNum)
+    let haveTac : TSyntax `tactic ←
+      `(tactic| have $localIdent:ident : $ty := $wrappedBody)
+    indices := indices.push newTacs.size
+    newTacs := newTacs.push haveTac
+    metas := metas.push {
+      subNum := subNum, letter? := letter?, name? := name?
+      ty := ty, origStx := tac
+    }
+  return (metas, newTacs, indices)
+
+/-- Right-associated conjunction `T_1 ∧ T_2 ∧ ... ∧ T_n`. -/
+private def buildConjType (metas : Array ResultMeta) : MacroM Term := do
+  if metas.isEmpty then `(True)
+  else
+    let n := metas.size
+    let mut acc : Term := metas[n - 1]!.ty
+    for i in [1:n] do
+      let j := n - 1 - i
+      let ty := metas[j]!.ty
+      acc ← `($ty ∧ $acc)
+    return acc
+
+/-- Build a `tacticSeq` from an array of tactic syntaxes. -/
+private def mkTacticSeq (tacs : Array (TSyntax `tactic))
+    : MacroM (TSyntax ``Lean.Parser.Tactic.tacticSeq) :=
+  `(tacticSeq| $[$tacs]*)
+
+/-! ## Phase 3 elaboration -/
+
+private def elabPhase3
+    (kind numStr : String)
+    (doc? : Option (TSyntax ``Lean.Parser.Command.docComment))
+    (fields : Array Syntax)
+    (binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder)
+    (tacs : TSyntax ``Lean.Parser.Tactic.tacticSeq)
+    : CommandElabM Unit := do
+  if !binders.isEmpty then
+    throwError "atlas decl Phase 3 (#140): explicit binders on `claims (…) := by` \
+                not yet supported with `result`-block syntax; use section variables instead"
+  let block ← buildBlockFromFields kind numStr fields
+  let directTacs := tacticsOfSeq tacs.raw
+  let (metas, replacedTacs, indices) ← processClaimsTactics numStr kind directTacs
+  if metas.isEmpty then
+    throwError "atlas decl Phase 3: `claims := by` block contains no `result` items"
+  -- Parent body: all transformed tactics + `exact ⟨h₁, h₂, ..., hₙ⟩`.
+  let conjIdents : TSyntaxArray `term := metas.map fun m =>
+    ⟨mkIdent (Name.mkSimple m.subNum)⟩
+  let parentExact : TSyntax `tactic ← `(tactic| exact ⟨$conjIdents,*⟩)
+  let parentTacs := replacedTacs.push parentExact
+  let conjType ← liftMacroM <| buildConjType metas
+  let parentBody : Term ← liftMacroM <| do
+    let seq ← mkTacticSeq parentTacs
+    `(by $seq:tacticSeq)
+  -- Register parent in env extension and emit it.
+  modifyEnv (atlasCommentaryExt.addEntry · block)
+  let parentTitleStr := block.displayName?.getD numStr
+  let parentTitleStx : TSyntax `str := Syntax.mkStrLit parentTitleStr
+  let parentCmd ← liftMacroM <|
+    expandAtlasTheorem kind numStr parentTitleStx #[] doc? conjType parentBody
+  elabCommand parentCmd
+  -- Emit each sub-result as a standalone theorem with its OWN body
+  -- (the same body the user wrote in the `result` node). Inlining the
+  -- prefix would let sub-results reference prior haves, but it also
+  -- breaks Lean's section-var autobind: prefix bodies reference
+  -- section vars that the sub-result's signature might not mention,
+  -- and autobind only triggers on the signature. So cross-result
+  -- scope lives in the parent's conjunction proof; standalone
+  -- sub-result theorems are self-contained re-proofs. (`expandAtlasTheorem`
+  -- adds the `with_atlas_panels` wrap for tactic bodies via the same
+  -- helper Phase 2 uses; see elabPhase2.)
+  let _ := indices  -- retained for future use; not needed in the
+                    -- self-contained-body emission strategy
+  let n := metas.size
+  for i in [:n] do
+    let m := metas[i]!
+    let subBlock : CommentaryBlock := {
+      targetKind := kind, targetNum := m.subNum
+      externalTarget? := none, bookPage? := none, bookEnd? := none
+      displayName? := m.name?, aliasList := #[], aliasRefs := #[]
+      bookPreface? := none, authorNotes? := none, tagList := #[]
+      suppressed := false
+    }
+    modifyEnv (atlasCommentaryExt.addEntry · subBlock)
+    -- Recover the original (unwrapped) body from the result node:
+    -- it's at index [6] of the atlasResultTac syntax.
+    let body : Term := ⟨m.origStx[6]⟩
+    let kindLit := Syntax.mkStrLit kind
+    let numLit  := Syntax.mkStrLit m.subNum
+    let bodyWrapped : Term ← liftMacroM <| match body with
+      | `(by $bodyTacs:tacticSeq) =>
+          `(by with_atlas_panels $kindLit $numLit $bodyTacs)
+      | _ => pure body
+    let subTitleStr := m.name?.getD m.subNum
+    let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
+    let subCmd ← liftMacroM <|
+      expandAtlasTheorem kind m.subNum subTitleStx #[] none m.ty bodyWrapped
+    elabCommand subCmd
+
+/-! ## Phase 2 elaboration (single result) -/
+
+private def elabPhase2
+    (kind numStr : String)
+    (doc? : Option (TSyntax ``Lean.Parser.Command.docComment))
+    (fields : Array Syntax)
+    (binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder)
+    (tyGroup : Syntax) (body : Term)
+    : CommandElabM Unit := do
+  let ty : Term ←
+    if tyGroup.getNumArgs == 0 then liftMacroM `(True)
+    else pure ⟨tyGroup[1]⟩
   let block ← buildBlockFromFields kind numStr fields
   modifyEnv (atlasCommentaryExt.addEntry · block)
   let titleStr := block.displayName?.getD ""
   let titleStx : TSyntax `str := Syntax.mkStrLit titleStr
-  -- Tactic-mode bodies need with_atlas_panels wrap; we do it here
-  -- rather than inside the expand helper since expandAtlasDef doesn't
-  -- wrap (only expandAtlasTheorem does).
-  let bodyWrapped : Term ← if isDefKindV2 kind then pure body
+  let bodyWrapped : Term ←
+    if isDefKindV2 kind then pure body
     else liftMacroM <| do
       let kindLit := Syntax.mkStrLit kind
       let numLit  := Syntax.mkStrLit numStr
@@ -179,5 +356,43 @@ def elabAtlasDecl : CommandElab := fun stx => do
     else
       expandAtlasTheorem kind numStr titleStx binders doc? ty bodyWrapped
   elabCommand cmd
+
+/-! ## Top-level elaborator -/
+
+@[command_elab atlasDecl]
+def elabAtlasDecl : CommandElab := fun stx => do
+  let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
+    let s := stx[0]
+    if s.getNumArgs == 0 then none else some ⟨s[0]⟩
+  let kind := stx[2].getId.toString
+  let numStr ← match atlasNumToString? stx[3] with
+    | some s => pure s
+    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
+  if kind == "axiom" then
+    throwError "atlas axiom: axiom form not yet implemented in v2 decl macro \
+                (Phase 2 deferred)."
+  let fields  := stx[5].getArgs
+  let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
+    stx[7].getArgs.map fun s => ⟨s⟩
+  let body : Term := ⟨stx[10]⟩
+  let tyGroup := stx[8]
+  -- Phase 3 detection: body is `by <tacs>` and contains ≥ 1 `result` node.
+  let isPhase3 : Bool ←
+    match body with
+    | `(by $tacs:tacticSeq) =>
+        pure <| (tacticsOfSeq tacs.raw).any (·.getKind == ``atlasResultTac)
+    | _ => pure false
+  if isPhase3 then
+    if tyGroup.getNumArgs ≠ 0 then
+      throwErrorAt tyGroup
+        "atlas decl Phase 3: `claims : T` ascription not allowed with \
+         `result`-block syntax — the parent type is the conjunction of each result"
+    let tacs : TSyntax ``Lean.Parser.Tactic.tacticSeq ←
+      match body with
+      | `(by $t:tacticSeq) => pure t
+      | _ => throwError "atlas decl Phase 3: unreachable — body is not `by …`"
+    elabPhase3 kind numStr doc? fields binders tacs
+  else
+    elabPhase2 kind numStr doc? fields binders tyGroup body
 
 end Atlas

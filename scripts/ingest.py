@@ -3,9 +3,10 @@
 Ingest the theorem-graph JSON dumps into a Kuzu database.
 
 Reads:
-  blueprint/decls.json     — produced by `lake exe dumpdecls`
-  blueprint/modules.json   — produced by `lake exe dumpimports`
-  blueprint/tactics.json   — produced by `lake exe dumptactics` (optional)
+  blueprint/decls.json      — produced by `lake exe dumpdecls`
+  blueprint/modules.json    — produced by `lake exe dumpimports`
+  blueprint/tactics.json    — produced by `lake exe dumptactics` (optional)
+  blueprint/commentary.json — produced by `lake exe dumpdecls` (v2 #135)
 
 Writes:
   blueprint/graph.kuzu/    — Kuzu database directory
@@ -160,6 +161,95 @@ def insert_imports_edges(conn: kuzu.Connection, mods: list[dict]) -> int:
     return n
 
 
+def insert_commentary(
+    conn: kuzu.Connection, blocks: list[dict], decls: list[dict]
+) -> tuple[int, int]:
+    """Insert Commentary nodes and COMMENTS_ON edges to existing Decl nodes.
+
+    v2 #135. Each block from blueprint/commentary.json becomes one Commentary
+    node, keyed by `external_target` when set (external form) or the
+    fallback `kind/num` key. The COMMENTS_ON edge is created only when the
+    target Decl exists in our local environment — external mathlib decls
+    typically won't, but the Commentary node itself carries the
+    `external_target` string so downstream queries can still find it.
+    """
+    decl_names = {d["name"] for d in decls}
+    n_nodes = 0
+    n_edges = 0
+    seen_ids: set[str] = set()
+    for b in blocks:
+        ext = b.get("external_target")
+        if ext:
+            cid = ext
+        else:
+            cid = f"{b.get('target_kind', '')}/{b.get('target_num', '')}"
+        if cid in seen_ids:
+            # Multiple commentary blocks for the same target — disambiguate
+            # by appending a counter so the PRIMARY KEY constraint holds.
+            i = 2
+            while f"{cid}#{i}" in seen_ids:
+                i += 1
+            cid = f"{cid}#{i}"
+        seen_ids.add(cid)
+        # `decl` may be a string (single match), a JSON-array of strings
+        # (paired-decl case), or None. For the kuzu node, stringify if
+        # array.
+        decl_field = b.get("decl")
+        if isinstance(decl_field, list):
+            decl_str = ",".join(decl_field)
+        elif decl_field is None:
+            decl_str = ""
+        else:
+            decl_str = decl_field
+        tags = b.get("tags") or []
+        tags_str = ",".join(tags) if isinstance(tags, list) else (tags or "")
+        conn.execute(
+            """
+            CREATE (:Commentary {
+              id: $id,
+              target_kind: $target_kind,
+              target_num: $target_num,
+              external_target: $external_target,
+              decl: $decl,
+              page: $page,
+              page_end: $page_end,
+              display_name: $display_name,
+              preface: $preface,
+              notes: $notes,
+              tags: $tags
+            })
+            """,
+            {
+                "id": cid,
+                "target_kind": b.get("target_kind", ""),
+                "target_num": b.get("target_num", ""),
+                "external_target": ext or "",
+                "decl": decl_str,
+                "page": b.get("page") or "",
+                "page_end": b.get("page_end") or "",
+                "display_name": b.get("name") or "",
+                "preface": b.get("preface") or "",
+                "notes": b.get("notes") or "",
+                "tags": tags_str,
+            },
+        )
+        n_nodes += 1
+        # Link to existing Decl. For external commentary, the target may
+        # not be in our decls.json (mathlib decls aren't dumped); skip
+        # gracefully when the Decl isn't there.
+        target_name = ext or (decl_str if decl_str and "," not in decl_str else None)
+        if target_name and target_name in decl_names:
+            conn.execute(
+                """
+                MATCH (c:Commentary {id: $cid}), (d:Decl {name: $dn})
+                CREATE (c)-[:COMMENTS_ON]->(d)
+                """,
+                {"cid": cid, "dn": target_name},
+            )
+            n_edges += 1
+    return (n_nodes, n_edges)
+
+
 def insert_tactics(conn: kuzu.Connection, tac_entries: list[dict]) -> tuple[int, int, int]:
     """Insert Tactic nodes (deduplicated) and USED_TACTIC edges. Returns
     (n_tactic_nodes, n_edges, n_decls_with_tactics)."""
@@ -206,6 +296,7 @@ def main() -> None:
 
     modules = load_json(BLUEPRINT_DIR / "modules.json") or []
     tactics = load_json(BLUEPRINT_DIR / "tactics.json") or []
+    commentary = load_json(BLUEPRINT_DIR / "commentary.json") or []
 
     # Idempotent: nuke any existing DB before creating fresh. Kuzu uses a
     # single-file format these days; older versions used a directory.
@@ -227,13 +318,15 @@ def main() -> None:
     n_declared = insert_declared_in(conn, decls, modules)
     n_imports = insert_imports_edges(conn, modules)
     n_tac_nodes, n_tac_edges, n_decls_with_tac = insert_tactics(conn, tactics)
+    n_cmt_nodes, n_cmt_edges = insert_commentary(conn, commentary, decls)
 
     print(
         f"Ingested: {n_decls} decls, {n_mods} modules, "
         f"{n_uses} USES edges, {n_declared} DECLARED_IN edges, "
         f"{n_imports} IMPORTS edges, "
         f"{n_tac_nodes} tactics in {n_decls_with_tac} decls "
-        f"({n_tac_edges} USED_TACTIC edges)."
+        f"({n_tac_edges} USED_TACTIC edges), "
+        f"{n_cmt_nodes} commentary nodes ({n_cmt_edges} COMMENTS_ON edges)."
     )
 
 

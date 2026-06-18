@@ -232,22 +232,29 @@ def optStr (s? : Option String) : String :=
     `decl: null` so the viewer/dev can see something went wrong. -/
 def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.CommentaryBlock)
     : String :=
-  let key := cb.targetKind ++ "/" ++ cb.targetNum
-  let hits := declByKindNum key
-  let declStr := match hits with
-    | []     => "null"
-    | [n]    => s!"\"{jsonEscape n.toString}\""
-    | _      =>
-      -- Paired decls or other multi-match. Emit the array of decl
-      -- names; the viewer can warn or pick. 1:1-by-ref is the design,
-      -- so the user should resolve this at the source.
-      "[" ++ (hits.map (fun (n : Name) => s!"\"{jsonEscape n.toString}\"")
-              |> String.intercalate ",") ++ "]"
+  -- v2 #135: when externalTarget? is set, the commentary targets a bare Lean
+  -- ident (mathlib / core / third-party). Bypass the (kind, num) lookup and
+  -- emit the resolved name directly.
+  let declStr := match cb.externalTarget? with
+    | some n => s!"\"{jsonEscape n.toString}\""
+    | none =>
+      let key := cb.targetKind ++ "/" ++ cb.targetNum
+      let hits := declByKindNum key
+      match hits with
+      | []     => "null"
+      | [n]    => s!"\"{jsonEscape n.toString}\""
+      | _      =>
+        -- Paired decls or other multi-match. Emit the array; the viewer
+        -- can warn or pick. 1:1-by-ref is the design, so the user should
+        -- resolve this at the source.
+        "[" ++ (hits.map (fun (n : Name) => s!"\"{jsonEscape n.toString}\"")
+                |> String.intercalate ",") ++ "]"
+  let externalTargetStr := match cb.externalTarget? with
+    | some n => s!"\"{jsonEscape n.toString}\""
+    | none   => "null"
   let aliasesJson :=
     "[" ++ (cb.aliasList.toList.map (fun n => s!"\"{jsonEscape n.toString}\"")
             |> String.intercalate ",") ++ "]"
-  -- Atlas cross-refs: emit as array of `{"kind": ..., "num": ...}` objects
-  -- so the viewer can resolve and render as link chips.
   let aliasRefsJson :=
     "[" ++ (cb.aliasRefs.toList.map
               (fun (k, n) => s!"{{\"kind\":\"{jsonEscape k}\",\"num\":\"{jsonEscape n}\"}}")
@@ -258,6 +265,7 @@ def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.Comme
   let fields : Array String := #[
     s!"\"target_kind\":\"{jsonEscape cb.targetKind}\"",
     s!"\"target_num\":\"{jsonEscape cb.targetNum}\"",
+    s!"\"external_target\":{externalTargetStr}",
     s!"\"decl\":{declStr}",
     s!"\"page\":{optStr cb.bookPage?}",
     s!"\"page_end\":{optStr cb.bookEnd?}",

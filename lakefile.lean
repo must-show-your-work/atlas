@@ -80,6 +80,12 @@ lean_exe "dumpdecls" where
 lean_exe "atlasprobe" where
   root := `scripts.AtlasProbe
 
+-- v2 #135 Phase 1 MVP dumper: walks Atlas + AtlasTest and dumps
+-- commentary.json with the v2 schema (including `external_target`).
+-- Used to drive ingest.py against atlas's own test corpus.
+lean_exe "dumpv2" where
+  root := `scripts.DumpV2
+
 lean_exe "dumpimports" where
   root := `scripts.DumpImports
 

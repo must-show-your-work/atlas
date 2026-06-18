@@ -30,6 +30,24 @@ CREATE NODE TABLE Tactic(
     name STRING PRIMARY KEY
 );
 
+// v2 #135: per-target commentary metadata. Covers both v2-form commentary
+// (external Lean idents — mathlib, Lean core, third-party) and any future
+// internal-target form. The id is the resolved target name when concrete,
+// otherwise the "kind/num" key as a fallback.
+CREATE NODE TABLE Commentary(
+    id STRING PRIMARY KEY,
+    target_kind STRING,
+    target_num STRING,
+    external_target STRING,
+    decl STRING,
+    page STRING,
+    page_end STRING,
+    display_name STRING,
+    preface STRING,
+    notes STRING,
+    tags STRING
+);
+
 // Term-level dependency: a constant referenced inside another's value/proof.
 CREATE REL TABLE USES(FROM Decl TO Decl);
 
@@ -42,3 +60,9 @@ CREATE REL TABLE IMPORTS(FROM Module TO Module);
 // Tactic occurrence inside a declaration's proof body.
 // `count` aggregates multiple uses; `line` is the first occurrence.
 CREATE REL TABLE USED_TACTIC(FROM Decl TO Tactic, line INT64, count INT64);
+
+// v2 #135: commentary points at its target decl. For external commentary,
+// the target Decl may not exist in our local environment — the edge is
+// dropped if there's no matching Decl, but the Commentary node itself
+// still carries the external_target string for downstream queries.
+CREATE REL TABLE COMMENTS_ON(FROM Commentary TO Decl);

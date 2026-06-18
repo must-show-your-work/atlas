@@ -324,11 +324,49 @@ def cmd_show(args: argparse.Namespace) -> int:
                 print(f"  type           : {tp}")
             print()
 
-    if not found_any:
+    if found_any:
+        return 0
+
+    # Fuzzy fallback: case-insensitive substring search across Commentary
+    # ids and Decl names. If exactly one match, recurse on it. If
+    # multiple, list them. If zero, report no match.
+    rs = conn.execute("MATCH (c:Commentary) RETURN c.id")
+    cmt_ids: list[str] = []
+    while rs.has_next():
+        cmt_ids.append(rs.get_next()[0])
+    rs = conn.execute("MATCH (d:Decl) RETURN d.name")
+    decl_names: list[str] = []
+    while rs.has_next():
+        decl_names.append(rs.get_next()[0])
+
+    needle = (lookup_id if lookup_decl_name is None else lookup_decl_name).lower()
+    cmt_hits = [i for i in cmt_ids if needle in i.lower()]
+    decl_hits = [n for n in decl_names if needle in n.lower()]
+
+    total = len(cmt_hits) + len(decl_hits)
+    if total == 0:
         print(f"[atlas show] no Commentary or Decl found for `{ident}`",
               file=sys.stderr)
         return 1
-    return 0
+    if total == 1:
+        # Exactly one case-insensitive match — recurse with the canonical
+        # spelling so the user sees the full record.
+        canonical = cmt_hits[0] if cmt_hits else decl_hits[0]
+        print(
+            f"[atlas show] no exact match for `{ident}` — "
+            f"falling through to case-insensitive match `{canonical}`:",
+            file=sys.stderr,
+        )
+        args.target = [canonical]
+        return cmd_show(args)
+    # Multiple matches — list them so the user can pick.
+    print(f"[atlas show] no exact match for `{ident}`; did you mean:",
+          file=sys.stderr)
+    for h in cmt_hits:
+        print(f"  Commentary: {h}", file=sys.stderr)
+    for h in decl_hits:
+        print(f"  Decl:       {h}", file=sys.stderr)
+    return 1
 
 
 def cmd_stats(args: argparse.Namespace) -> int:

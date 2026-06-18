@@ -184,7 +184,15 @@ atlas exercise 2.0.5 :=
     result "First sub-claim" : True := trivial
     result "Second sub-claim" : ∀ n : Nat, n + 0 = n := by intro n; simp
     have intermediate : True := trivial
-    result 2.0.5.d "Explicit-num sub-claim — skips to .d" : True := trivial
+    -- cross-result scope: this body references the prior `have` AND
+    -- a prior result (via its synthetic local have-name). The Phase 3
+    -- macro inlines the prefix of haves into the sub-result's body so
+    -- both are in scope at standalone-elab time, not just visually in
+    -- the InfoView via the parent.
+    result 2.0.5.d "Explicit-num sub-claim — skips to .d" : True := by
+      have _ := intermediate         -- prior intermediate have
+      have _ := «2.0.5.a»            -- prior result, by its synth local name
+      trivial
   [/]
 
 -- Parent is the conjunction:

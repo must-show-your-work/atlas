@@ -287,18 +287,21 @@ private def elabPhase3
   let parentCmd ← liftMacroM <|
     expandAtlasTheorem kind numStr parentTitleStx #[] doc? conjType parentBody
   elabCommand parentCmd
-  -- Emit each sub-result as a standalone theorem with its OWN body
-  -- (the same body the user wrote in the `result` node). Inlining the
-  -- prefix would let sub-results reference prior haves, but it also
-  -- breaks Lean's section-var autobind: prefix bodies reference
-  -- section vars that the sub-result's signature might not mention,
-  -- and autobind only triggers on the signature. So cross-result
-  -- scope lives in the parent's conjunction proof; standalone
-  -- sub-result theorems are self-contained re-proofs. (`expandAtlasTheorem`
-  -- adds the `with_atlas_panels` wrap for tactic bodies via the same
-  -- helper Phase 2 uses; see elabPhase2.)
-  let _ := indices  -- retained for future use; not needed in the
-                    -- self-contained-body emission strategy
+  -- Emit each sub-result as a standalone theorem that inlines the
+  -- prefix of haves + prior synthetic-result-haves, then closes with
+  -- `exact <localName>`. This is what makes Joe's design work — each
+  -- result actually sees the common-core haves the user wrote between
+  -- results in the claims block, not just visually in the InfoView.
+  --
+  -- Section vars are threaded as explicit binders on every sub-result
+  -- (extracted from the enclosing scope) so the prefix's references
+  -- to them resolve even when the result's own type doesn't mention
+  -- them. Without this, Lean's section-var autobind would skip vars
+  -- the type doesn't reference, leaving prefix `have`s with unbound
+  -- identifiers. Callers thus need to apply explicit section vars at
+  -- the call site (`ref exercise 1.2.B.b A` etc.).
+  let sectionBinders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
+    (← getScope).varDecls.map (⟨·.raw.unsetTrailing⟩)
   let n := metas.size
   for i in [:n] do
     let m := metas[i]!
@@ -310,19 +313,17 @@ private def elabPhase3
       suppressed := false
     }
     modifyEnv (atlasCommentaryExt.addEntry · subBlock)
-    -- Recover the original (unwrapped) body from the result node:
-    -- it's at index [6] of the atlasResultTac syntax.
-    let body : Term := ⟨m.origStx[6]⟩
-    let kindLit := Syntax.mkStrLit kind
-    let numLit  := Syntax.mkStrLit m.subNum
-    let bodyWrapped : Term ← liftMacroM <| match body with
-      | `(by $bodyTacs:tacticSeq) =>
-          `(by with_atlas_panels $kindLit $numLit $bodyTacs)
-      | _ => pure body
+    let prefixTacs := replacedTacs.extract 0 (indices[i]! + 1)
+    let localIdent := mkIdent (Name.mkSimple m.subNum)
+    let subExact : TSyntax `tactic ← `(tactic| exact $localIdent:ident)
+    let subTacs := prefixTacs.push subExact
+    let subBody : Term ← liftMacroM <| do
+      let seq ← mkTacticSeq subTacs
+      `(by $seq:tacticSeq)
     let subTitleStr := m.name?.getD m.subNum
     let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
     let subCmd ← liftMacroM <|
-      expandAtlasTheorem kind m.subNum subTitleStx #[] none m.ty bodyWrapped
+      expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty subBody
     elabCommand subCmd
 
 /-! ## Phase 2 elaboration (single result) -/

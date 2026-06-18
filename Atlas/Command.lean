@@ -38,7 +38,7 @@ abbrev DocComment? := Option (TSyntax ``Lean.Parser.Command.docComment)
 /-- Generate `@[atlas "kind" "num" "title"] theorem «title» <binders> : type := body`,
     prepending an optional doc comment so the macro can be preceded by
     `/-- … -/` like any builtin theorem. -/
-private def expandAtlasTheorem
+def expandAtlasTheorem
     (kind : String) (numStr : String)
     (title : TSyntax `str) (binders : BracketedBinders)
     (doc? : DocComment?) (ty body : Term)
@@ -58,7 +58,7 @@ private def expandAtlasTheorem
   | none =>
     `(@[atlas $kindLit $numLit $title] theorem $ident $binders* : $ty := $body)
 
-private def expandAtlasAxiom
+def expandAtlasAxiom
     (kind : String) (numStr : String)
     (title : TSyntax `str) (binders : BracketedBinders)
     (doc? : DocComment?) (ty : Term)
@@ -78,7 +78,7 @@ private def expandAtlasAxiom
   | none =>
     `(@[atlas $kindLit $numLit $title] axiom $ident $binders* : $ty)
 
-private def expandAtlasDef
+def expandAtlasDef
     (kind : String) (numStr : String)
     (title : TSyntax `str) (binders : BracketedBinders)
     (doc? : DocComment?) (ty body : Term)

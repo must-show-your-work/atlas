@@ -120,4 +120,39 @@ atlas commentary for True := by
 --   atlas commentary for NoSuchIdent := by preface "..."
 -- )
 
+/-! ## v2 unified atlas decl form smoke tests (#137 / Phase 2)
+
+The body-bearing forms — theorem-flavored kinds (exercise/lemma/etc.)
+and definition. Axiom form is deferred to a follow-on.
+-/
+
+-- exercise-flavored: emits a theorem under the hood.
+atlas exercise 2.0.1 :=
+  name "v2 exercise smoke test"
+  page 1
+  preface "Trivial exercise — exists to exercise the v2 decl form's metadata + claims pipeline."
+  tags ["v2-phase-2", "smoke"]
+  claims : True := True.intro
+  [/]
+
+-- lemma-flavored with binders. The terminator is optional; omitted here.
+atlas lemma 2.0.2 :=
+  name "v2 lemma with binders smoke test"
+  preface "Same as 2.0.1 but exercises binders + multi-line metadata."
+  pages 2..3
+  tags ["v2-phase-2", "smoke", "binders"]
+  claims (n : Nat) : n + 0 = n := by simp
+
+-- definition kind: emits a def. No with_atlas_panels wrap.
+atlas definition 2.0.3 :=
+  name "v2 definition smoke test"
+  preface "Returns 42."
+  claims : Nat := 42
+  [/]
+
+-- Reference test: the emitted Lean names should be the French-quoted titles.
+example : True := «v2 exercise smoke test»
+example : ∀ n, n + 0 = n := «v2 lemma with binders smoke test»
+example : Nat := «v2 definition smoke test»
+
 end AtlasTest

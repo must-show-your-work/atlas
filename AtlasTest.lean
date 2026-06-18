@@ -83,4 +83,41 @@ example : True := ref lemma 3.Theory.5.a
 example : True := ref exercise 3.Review.3.a.i
 example : True := ref axiom B.4.i
 
+/-! ## `atlas commentary for <ident>` — external-target commentary tests
+
+Phase 1 of atlas v2 (#135). The new form lets us attach metadata to any
+constant in the environment — including mathlib decls — without
+modifying that decl's source. Build-time smoke tests only here; the
+end-to-end "see it in kuzu" demonstration lives in high-tide.
+
+The `atlas commentary` syntax is `scoped` (visible only when `Atlas`
+is open), so we open it for the rest of this section.
+-/
+
+open Atlas
+
+-- Attach commentary to a HighTide-owned-style decl (here we just use
+-- a local `trivial_true` to stand in for any owned decl).
+def trivial_true : True := trivial
+
+atlas commentary for trivial_true := by
+  preface "A trivial truth — exists as the target of an external-commentary smoke test."
+  tags ["smoke-test", "v2-phase-1"]
+
+-- Attach commentary to a Lean-core decl (no mathlib import needed).
+-- `True` is one of the most stable identifiers in the Lean environment,
+-- so this is a safe target for the test.
+atlas commentary for True := by
+  preface "Vacuous truth — the trivial proposition with a single constructor."
+  tags ["lean-core", "v2-phase-1"]
+
+-- Mathlib-decl targets are tested from high-tide, where mathlib is fully
+-- resolved as a dep. See the Phase 1 MVP demonstration:
+-- `high-tide/HighTide/...` — `atlas commentary for Equiv.Perm := by ...`.
+
+-- Failure mode: unresolvable identifier surfaces a clear error.
+-- (Uncomment to verify the error message:
+--   atlas commentary for NoSuchIdent := by preface "..."
+-- )
+
 end AtlasTest

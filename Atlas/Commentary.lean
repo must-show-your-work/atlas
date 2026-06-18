@@ -66,8 +66,14 @@ metadata on the corresponding card.
     resolves to multiple decls at dump time (paired propositions),
     that's an error the user resolves by being more specific. -/
 structure CommentaryBlock where
-  targetKind  : String            -- e.g. "proposition"
-  targetNum   : String            -- e.g. "3.4"
+  targetKind  : String            -- e.g. "proposition"; "external" when externalTarget? is set
+  targetNum   : String            -- e.g. "3.4"; the fully-qualified name string when external
+  -- When set, the block targets a bare Lean identifier (mathlib /
+  -- Lean core / third-party). Set by `atlas commentary for <ident>`
+  -- form (#135 / Phase 1 of v2). The `(targetKind, targetNum)` pair
+  -- is "external" / `name.toString` in that case so the existing
+  -- dump-time keyed lookup still works.
+  externalTarget? : Option Name := none
   bookPage?   : Option String     -- "131" (single page) or first of a range
   bookEnd?    : Option String     -- set when `pages 109..113` form was used
   displayName?: Option String     -- long-form title; viewer prefers this over decl title
@@ -149,8 +155,19 @@ scoped syntax (name := acFigure)
 -- visual idiom for "indented block of statements." There's no actual
 -- `by` tactic block being parsed; we declare the literal tokens and
 -- then a list of our own field-category statements.
+--
+-- `(for <ident>)?` is the optional external-target discriminator
+-- (v2 #135). When present, the commentary attaches to a pre-existing
+-- Lean decl named directly by `<ident>` — mathlib, Lean core, third-
+-- party — rather than to a `(kind, num)`-tagged atlas decl. The
+-- `ref` / `via` field then becomes forbidden inside the body (the
+-- target is fully specified by `for <ident>`).
+-- The atlas commentary form. v2 hard-cut from the v1 `(kind, num)`-
+-- targeted form: commentary now ALWAYS targets a bare Lean ident
+-- (mathlib, Lean core, third-party, or another atlas-emitted decl
+-- referenced by its Lean name). The `ref` / `via` fields are gone.
 scoped syntax (name := atlasCommentary)
-  "atlas" "commentary" ":=" "by" (ppLine atlasCommentaryField)* : command
+  "atlas" "commentary" "for" ident ":=" "by" (ppLine atlasCommentaryField)* : command
 
 end Atlas
 
@@ -167,17 +184,24 @@ private def atlasNumToStringCmt (num : Syntax) : CommandElabM String :=
 open Lean Elab Command in
 @[command_elab atlasCommentary]
 def elabAtlasCommentary : CommandElab := fun stx => do
-  -- stx[4] is the `(ppLine atlasCommentaryField)*` group of fields.
-  let fields := stx[4].getArgs
+  -- stx layout: "atlas" "commentary" "for" <ident> ":=" "by" <fields>*
+  --             [0]      [1]          [2]   [3]     [4]   [5]  [6]
+  let identStx := stx[3]
+  let rawName := identStx.getId
+  let env ← getEnv
+  let resolvedName ←
+    if env.contains rawName then
+      pure rawName
+    else
+      try
+        liftCoreM <| Lean.realizeGlobalConstNoOverloadCore rawName
+      catch _ =>
+        throwErrorAt identStx
+          s!"atlas commentary for: cannot resolve `{rawName}` in the current environment. \
+             Use the fully-qualified name (e.g. `Equiv.Perm`, not `Perm`)."
+  let fields := stx[6].getArgs
   -- Accumulate fields. Order-independent; later occurrences of the
   -- same field overwrite earlier ones (per-field "last write wins").
-  --
-  -- Local names deliberately avoid the field keywords (`aliases`,
-  -- `tags`, `name`, `notes`, `preface`, `page`, `pages`) — declaring
-  -- those as `syntax` tokens reserves them at the parser level, which
-  -- can shadow same-named identifiers when Lean re-parses the body.
-  let mut tgtKind? : Option String      := none
-  let mut tgtNum?  : Option String      := none
   let mut pg?      : Option String      := none
   let mut pgEnd?   : Option String      := none
   let mut nm?      : Option String      := none
@@ -186,24 +210,14 @@ def elabAtlasCommentary : CommandElab := fun stx => do
   let mut pref?    : Option String      := none
   let mut nt?      : Option String      := none
   let mut tagStrs  : Array String       := #[]
-  -- Local name avoids `suppress` since that's now a scoped keyword
-  -- token (declared above) and Lean's parser would treat
-  -- `let mut suppress` as `let mut <KEYWORD>`.
   let mut isSuppressed : Bool            := false
-  -- Pending figures: each `figure := by …` field is parsed eagerly
-  -- (file read happens now), but the env extension push waits for the
-  -- target `(kind, num)` to be resolved from the `ref` field below.
   let mut pendingFigs : Array Figure := #[]
   for fld in fields do
-    -- Each field's outer node has one of the named kinds we declared
-    -- above. Match on kind, then destructure the args.
     match fld with
-    | `(atlasCommentaryField| ref $k:ident $n:atlasNumLit) =>
-      tgtKind? := some k.getId.toString
-      tgtNum?  := some (← atlasNumToStringCmt n)
-    | `(atlasCommentaryField| via $k:ident $n:atlasNumLit) =>
-      tgtKind? := some k.getId.toString
-      tgtNum?  := some (← atlasNumToStringCmt n)
+    | `(atlasCommentaryField| ref $_:ident $_:atlasNumLit)
+    | `(atlasCommentaryField| via $_:ident $_:atlasNumLit) =>
+      throwErrorAt fld
+        "atlas commentary: `ref` / `via` fields are not allowed in v2 — the target is set by `for <ident>` in the command head"
     | `(atlasCommentaryField| page $p:num) =>
       pg? := some (toString p.getNat)
     | `(atlasCommentaryField| pages $a:num .. $b:num) =>
@@ -230,36 +244,25 @@ def elabAtlasCommentary : CommandElab := fun stx => do
     | `(atlasCommentaryField| suppress) =>
       isSuppressed := true
     | `(atlasCommentaryField| figure := by $fs:atlasFigureField*) =>
-      let target? : Option (String × String) :=
-        match tgtKind?, tgtNum? with
-        | some k, some n => some (k, n)
-        | _, _ => none
-      -- Pass the commentary's `name "..."` as the default caption so
-      -- figures without an explicit `caption` field still render the
-      -- long-form theorem statement under the SVG.
-      let fig ← elabFigureFields fs.raw target? nm?
+      let fig ← elabFigureFields fs.raw (some ("external", resolvedName.toString)) nm?
       pendingFigs := pendingFigs.push fig
     | _ =>
       throwErrorAt fld "atlas commentary: unrecognized field"
-  let some kind := tgtKind? |
-    throwError "atlas commentary: missing `ref <kind> <num>` field — every commentary block must declare its target"
-  let some num := tgtNum? |
-    throwError "atlas commentary: missing `ref <kind> <num>` field — every commentary block must declare its target"
-  -- Push the commentary block to the env extension. Target lookup
-  -- happens at dump time, not here — commentary may appear before
-  -- the matching atlas decl is elaborated.
+  let kind := "external"
+  let num := resolvedName.toString
   let block : CommentaryBlock :=
-    { targetKind   := kind
-      targetNum    := num
-      bookPage?    := pg?
-      bookEnd?     := pgEnd?
-      displayName? := nm?
-      aliasList    := aliasNs
-      aliasRefs    := aliasRfs
-      bookPreface? := pref?
-      authorNotes? := nt?
-      tagList      := tagStrs
-      suppressed   := isSuppressed }
+    { targetKind      := kind
+      targetNum       := num
+      externalTarget? := some resolvedName
+      bookPage?       := pg?
+      bookEnd?        := pgEnd?
+      displayName?    := nm?
+      aliasList       := aliasNs
+      aliasRefs       := aliasRfs
+      bookPreface?    := pref?
+      authorNotes?    := nt?
+      tagList         := tagStrs
+      suppressed      := isSuppressed }
   modifyEnv (atlasCommentaryExt.addEntry · block)
   for fig in pendingFigs do
     -- Anonymous constructor: `figure` is now a reserved scoped token

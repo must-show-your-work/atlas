@@ -66,3 +66,11 @@ CREATE REL TABLE USED_TACTIC(FROM Decl TO Tactic, line INT64, count INT64);
 // dropped if there's no matching Decl, but the Commentary node itself
 // still carries the external_target string for downstream queries.
 CREATE REL TABLE COMMENTS_ON(FROM Commentary TO Decl);
+
+// v2 #135 follow-on: cross-references between tagged externals. When
+// commentary T's external_target uses commentary U's external_target at
+// the kernel level (Lean Expr.foldConsts), an edge T → U is created.
+// This is what surfaces the "tag two things, the graph emerges"
+// property — the atlas dump walks the kernel for every tagged decl
+// and intersects referenced consts with the tagged set.
+CREATE REL TABLE REFERENCES(FROM Commentary TO Commentary);

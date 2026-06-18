@@ -254,7 +254,30 @@ def insert_commentary(
                 {"cid": cid, "dn": target_name},
             )
             n_edges += 1
-    return (n_nodes, n_edges)
+
+    # Second pass: REFERENCES edges between Commentary nodes. The Lean
+    # dumper has already computed each block's `uses` array (other
+    # tagged decls referenced at the kernel level); we just translate
+    # each into an edge.
+    n_ref_edges = 0
+    for b in blocks:
+        ext = b.get("external_target")
+        if not ext:
+            continue
+        src_id = ext if ext in seen_ids else None
+        # The id may have been disambiguated (#2 etc.) if duplicate.
+        # For the REFERENCES pass we look up by external_target instead.
+        for use in b.get("uses", []) or []:
+            conn.execute(
+                """
+                MATCH (src:Commentary), (dst:Commentary)
+                WHERE src.external_target = $src AND dst.external_target = $dst
+                CREATE (src)-[:REFERENCES]->(dst)
+                """,
+                {"src": ext, "dst": use},
+            )
+            n_ref_edges += 1
+    return (n_nodes, n_edges + n_ref_edges)
 
 
 def insert_tactics(conn: kuzu.Connection, tac_entries: list[dict]) -> tuple[int, int, int]:

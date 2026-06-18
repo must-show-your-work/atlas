@@ -58,10 +58,41 @@ def markersFromImports {α} [Inhabited α] (ext : SimplePersistentEnvExtension �
     i := i + 1
   return out
 
+/-- Walk `e`'s subtree and return the set of `Const` names it references.
+    Used to compute the "uses" set per Commentary block — see
+    `collectReferencedTaggedNames`. -/
+def collectConstsInExpr (e : Expr) : NameSet :=
+  e.foldConsts {} fun n acc => acc.insert n
+
+/-- For the decl named `target`, walk its kernel-level type and value
+    (if any), collect referenced constants, and intersect with `tagged`.
+    The result is the subset of `tagged` that this decl actually
+    references at the kernel level.
+
+    Used to surface cross-references in the atlas graph between
+    externally-tagged decls. If tagged decls T and U both have
+    `atlas commentary for ...` blocks and T's body uses U, then the
+    edge T → U materializes in the kuzu DB. -/
+def collectReferencedTaggedNames
+    (env : Environment) (target : Name) (tagged : NameSet) : Array Name := Id.run do
+  match env.find? target with
+  | none => pure #[]
+  | some ci =>
+    let mut found : NameSet := collectConstsInExpr ci.type
+    match ci.value? with
+    | some v => found := found.union (collectConstsInExpr v)
+    | none => pure ()
+    let mut filtered : Array Name := #[]
+    for n in found.toList do
+      if tagged.contains n && n != target then
+        filtered := filtered.push n
+    return filtered
+
 /-- JSON for one CommentaryBlock. Emits the v2 schema including
-    `external_target`. External-target blocks short-circuit the
-    declByKindNum lookup; the target is the resolved name itself. -/
-def cbJson (cb : Atlas.CommentaryBlock) : String :=
+    `external_target` and `uses` (cross-references to other tagged
+    decls). External-target blocks short-circuit the declByKindNum
+    lookup; the target is the resolved name itself. -/
+def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
   let declStr := match cb.externalTarget? with
     | some n => s!"\"{jsonEscape n.toString}\""
     | none   => "null"
@@ -78,6 +109,9 @@ def cbJson (cb : Atlas.CommentaryBlock) : String :=
   let tagsJson :=
     "[" ++ (cb.tagList.toList.map (fun t => s!"\"{jsonEscape t}\"")
             |> String.intercalate ",") ++ "]"
+  let usesJson :=
+    "[" ++ (uses.toList.map (fun n => s!"\"{jsonEscape n.toString}\"")
+            |> String.intercalate ",") ++ "]"
   let fields : Array String := #[
     s!"\"target_kind\":\"{jsonEscape cb.targetKind}\"",
     s!"\"target_num\":\"{jsonEscape cb.targetNum}\"",
@@ -90,7 +124,8 @@ def cbJson (cb : Atlas.CommentaryBlock) : String :=
     s!"\"alias_refs\":{aliasRefsJson}",
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",
-    s!"\"tags\":{tagsJson}"
+    s!"\"tags\":{tagsJson}",
+    s!"\"uses\":{usesJson}"
   ]
   "{" ++ String.intercalate "," fields.toList ++ "}"
 
@@ -98,6 +133,12 @@ def cbJson (cb : Atlas.CommentaryBlock) : String :=
     to `blueprint/commentary.json` (relative to cwd). The target
     module determines what's imported; pass the consumer's library
     root (e.g. `HighTide`, `Geometry`, etc.).
+
+    For external-target commentary blocks, also walks the target's
+    kernel value/type and emits a `uses` field listing every other
+    tagged decl referenced. This is what materializes the
+    cross-reference graph: tag T and U, where T uses U → an edge
+    appears.
 
     Consumer wiring:
     ```
@@ -118,8 +159,19 @@ def dumpCommentary (target : Name) : IO Unit := do
   let imp_blocks := markersFromImports Atlas.atlasCommentaryExt env
   let all_blocks := local_blocks ++ imp_blocks
   IO.eprintln s!"Atlas.Dump: target={target}, found {local_blocks.size} local + {imp_blocks.size} imported = {all_blocks.size} CommentaryBlocks"
+  -- Build the set of tagged decl names (every external_target across
+  -- all commentary blocks). Used as the filter for the "uses" field.
+  let tagged : NameSet := all_blocks.foldl (init := {}) fun acc cb =>
+    match cb.externalTarget? with
+    | some n => acc.insert n
+    | none   => acc
+  -- Per-block: walk the target, find referenced tagged names.
   let json := "[" ++ String.intercalate ","
-                  (all_blocks.toList.map cbJson) ++ "]"
+                  (all_blocks.toList.map fun cb =>
+                    let uses := match cb.externalTarget? with
+                      | some n => collectReferencedTaggedNames env n tagged
+                      | none   => #[]
+                    cbJson uses cb) ++ "]"
   IO.FS.createDirAll "blueprint"
   IO.FS.writeFile "blueprint/commentary.json" json
   IO.eprintln s!"Atlas.Dump: wrote blueprint/commentary.json"

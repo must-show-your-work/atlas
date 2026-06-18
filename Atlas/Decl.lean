@@ -48,10 +48,14 @@ namespace Atlas
 
 /-! ## Phase 2 syntax declaration -/
 
+-- The `: type` ascription on `claims` is optional. When omitted the
+-- type defaults to `True`. The single-result-with-type form
+-- `claims : T := body` and the no-type form `claims := body` are both
+-- shortcuts that Phase 3's `result`-based block syntax will subsume.
 scoped syntax (name := atlasDecl)
   (docComment)? "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
-    "claims" (ppSpace bracketedBinder)* ":" term ":=" term
+    "claims" (ppSpace bracketedBinder)* (":" term)? ":=" term
     ("[/]")?  : command
 
 /-! ## Metadata-field processing -/
@@ -129,8 +133,8 @@ private def buildBlockFromFields
 @[command_elab atlasDecl]
 def elabAtlasDecl : CommandElab := fun stx => do
   -- Layout: [0] doc? [1] "atlas" [2] kindIdent [3] numLit [4] ":="
-  --         [5] fields* [6] "claims" [7] binders* [8] ":" [9] ty
-  --         [10] ":=" [11] body [12] terminator?
+  --         [5] fields* [6] "claims" [7] binders* [8] (":" term)?
+  --         [9] ":=" [10] body [11] terminator?
   let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
     let s := stx[0]
     if s.getNumArgs == 0 then none
@@ -145,8 +149,15 @@ def elabAtlasDecl : CommandElab := fun stx => do
   let fields := stx[5].getArgs
   let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
     stx[7].getArgs.map fun s => ⟨s⟩
-  let ty : Term := ⟨stx[9]⟩
-  let body : Term := ⟨stx[11]⟩
+  -- `(: term)?` is at stx[8]. When present it's a node with two children
+  -- (`:` and the term). When absent it's empty — default to True.
+  let ty : Term ← do
+    let tyGroup := stx[8]
+    if tyGroup.getNumArgs == 0 then
+      liftMacroM `(True)
+    else
+      pure ⟨tyGroup[1]⟩
+  let body : Term := ⟨stx[10]⟩
   let block ← buildBlockFromFields kind numStr fields
   modifyEnv (atlasCommentaryExt.addEntry · block)
   let titleStr := block.displayName?.getD ""

@@ -155,4 +155,14 @@ example : True := «v2 exercise smoke test»
 example : ∀ n, n + 0 = n := «v2 lemma with binders smoke test»
 example : Nat := «v2 definition smoke test»
 
+-- No-type-ascription form. `claims := body` defaults the type to True —
+-- useful for prose-only exercises that don't have a formal claim.
+atlas exercise 2.0.4 :=
+  name "v2 no-type-ascription smoke test"
+  preface "Exercise body is just a comment; no formal claim."
+  claims := trivial
+  [/]
+
+example : True := «v2 no-type-ascription smoke test»
+
 end AtlasTest

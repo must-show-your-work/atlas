@@ -70,6 +70,18 @@ scoped syntax (name := atlasDecl)
     "claims" (ppSpace bracketedBinder)* (":" term)? ":=" term
     ("[/]")?  : command
 
+/-- Body-less variant for `atlas axiom <num> := … claims : T [/]`. The
+    metadata block and `[/]` terminator behave the same; the only
+    structural difference is no `:= body` arm. Kept as a separate
+    syntax (rather than making `:=` optional in `atlasDecl`) so the
+    Phase 2/3 elab path stays untouched and the parser never sees the
+    "is this Phase 2 with default True body, or axiom?" ambiguity. -/
+scoped syntax (name := atlasAxiomDecl)
+  (docComment)? "atlas" rawIdent atlasNumLit ":="
+    (ppLine atlasCommentaryField)*
+    "claims" (ppSpace bracketedBinder)* ":" term
+    ("[/]")?  : command
+
 /-! ## Metadata-field processing (shared by Phase 2 and Phase 3) -/
 
 private def isDefKindV2 (kind : String) : Bool := kind == "definition"
@@ -370,8 +382,9 @@ def elabAtlasDecl : CommandElab := fun stx => do
     | some s => pure s
     | none   => throwErrorAt stx[3] "atlas decl: malformed number"
   if kind == "axiom" then
-    throwError "atlas axiom: axiom form not yet implemented in v2 decl macro \
-                (Phase 2 deferred)."
+    throwErrorAt stx[2]
+      "atlas axiom: this form requires `claims : T` (no `:= body`); \
+       drop the `:= ...` arm."
   let fields  := stx[5].getArgs
   let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
     stx[7].getArgs.map fun s => ⟨s⟩
@@ -395,5 +408,38 @@ def elabAtlasDecl : CommandElab := fun stx => do
     elabPhase3 kind numStr doc? fields binders tacs
   else
     elabPhase2 kind numStr doc? fields binders tyGroup body
+
+/-! ## `atlas axiom` elaboration (#143)
+
+The axiom variant. `claims (binders)* : T` — no body. `kind` is
+required to be `axiom`. Emits as `@[atlas "axiom" num title] axiom
+<title-ident> <binders> : T` via the shared `expandAtlasAxiom`
+helper, and registers the metadata block in `atlasCommentaryExt`. -/
+
+@[command_elab atlasAxiomDecl]
+def elabAtlasAxiomDecl : CommandElab := fun stx => do
+  let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
+    let s := stx[0]
+    if s.getNumArgs == 0 then none else some ⟨s[0]⟩
+  let kind := stx[2].getId.toString
+  let numStr ← match atlasNumToString? stx[3] with
+    | some s => pure s
+    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
+  if kind != "axiom" then
+    throwErrorAt stx[2]
+      s!"atlas {kind}: this form (no `:= body`) is reserved for `atlas axiom`; \
+         add a `:= body` arm or change the kind to `axiom`"
+  let fields  := stx[5].getArgs
+  let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
+    stx[7].getArgs.map fun s => ⟨s⟩
+  -- Layout: [8] ":", [9] type
+  let ty : Term := ⟨stx[9]⟩
+  let block ← buildBlockFromFields kind numStr fields
+  modifyEnv (atlasCommentaryExt.addEntry · block)
+  let titleStr := block.displayName?.getD numStr
+  let titleStx : TSyntax `str := Syntax.mkStrLit titleStr
+  let cmd ← liftMacroM <|
+    expandAtlasAxiom kind numStr titleStx binders doc? ty
+  elabCommand cmd
 
 end Atlas

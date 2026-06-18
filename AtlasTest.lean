@@ -205,4 +205,23 @@ example : True := ref exercise 2.0.5.d
 example : True := «First sub-claim»
 example : ∀ n : Nat, n + 0 = n := «Second sub-claim»
 
+/-! ## v2 `atlas axiom` form (#143 / Phase 2 follow-on)
+
+Body-less variant — `claims : T` with no `:= body`. Kind must be
+`axiom`; type is required. Distinct command syntax (`atlasAxiomDecl`)
+keeps the body-having Phase 2/3 elab path untouched.
+-/
+
+atlas axiom 2.0.6 :=
+  name "v2 axiom smoke test"
+  preface "A trivial axiom — exercises the body-less `atlas axiom` form."
+  tags ["v2-phase-2", "smoke", "axiom"]
+  claims (n : Nat) : n + 0 = n
+  [/]
+
+-- Referenceable by uniform form, French-quote, AND by Lean as an axiom:
+example (n : Nat) : n + 0 = n := ref axiom 2.0.6 n
+example (n : Nat) : n + 0 = n := «v2 axiom smoke test» n
+#check @«v2 axiom smoke test»
+
 end AtlasTest

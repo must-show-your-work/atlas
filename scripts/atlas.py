@@ -193,22 +193,178 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return _serve(ATLAS_ROOT, PROJECT_ROOT, args.host, args.port)
 
 
+def _open_db():
+    """Open the kuzu DB at <cwd>/blueprint/graph.kuzu, exit if not present.
+    Returns the (db, conn) pair. Caller doesn't have to close — kuzu
+    handles cleanup on process exit."""
+    import kuzu
+    db_path = Path.cwd() / "blueprint" / "graph.kuzu"
+    if not db_path.exists():
+        print(f"[atlas] no kuzu DB at {db_path}. "
+              f"Run `atlas dump --target <Module>` first.", file=sys.stderr)
+        sys.exit(1)
+    db = kuzu.Database(str(db_path))
+    return db, kuzu.Connection(db)
+
+
+def _print_query_results(rs) -> int:
+    """Print a kuzu QueryResult as plain rows. Returns the row count.
+    Header is the column names taken from the result's schema."""
+    cols = rs.get_column_names()
+    print("  ".join(cols))
+    print("  ".join("-" * max(len(c), 4) for c in cols))
+    n = 0
+    while rs.has_next():
+        row = rs.get_next()
+        print("  ".join(str(v) for v in row))
+        n += 1
+    return n
+
+
 def cmd_query(args: argparse.Namespace) -> int:
     """Run an ad-hoc Cypher query against the kuzu DB.
 
-    `atlas query "MATCH (n) RETURN count(n)"`
+    `atlas query "MATCH (n) RETURN count(*)"`
     `atlas query @<file>`  — read query from file
     """
-    return stub("query", args)
+    cypher = args.cypher
+    if cypher.startswith("@"):
+        p = Path(cypher[1:])
+        if not p.exists():
+            print(f"[atlas query] file not found: {p}", file=sys.stderr)
+            return 1
+        cypher = p.read_text()
+    _db, conn = _open_db()
+    try:
+        rs = conn.execute(cypher)
+    except RuntimeError as e:
+        print(f"[atlas query] kuzu error: {e}", file=sys.stderr)
+        return 1
+    _print_query_results(rs)
+    return 0
 
 
 def cmd_q(args: argparse.Namespace) -> int:
-    """Run a bundled query by name (replaces `q.sh`).
+    """Run a bundled query from atlas/scripts/queries/<name>.cypher.
 
     `atlas q sorry_blocked`
     `atlas q --list`        — list bundled queries
     """
-    return stub("q", args)
+    queries_dir = ATLAS_ROOT / "scripts" / "queries"
+    if args.list or not args.name:
+        if not queries_dir.is_dir():
+            print(f"[atlas q] no queries dir at {queries_dir}", file=sys.stderr)
+            return 1
+        print("Bundled queries:")
+        for f in sorted(queries_dir.glob("*.cypher")):
+            print(f"  {f.stem}")
+        return 0
+    target = queries_dir / f"{args.name}.cypher"
+    if not target.exists():
+        print(f"[atlas q] no bundled query named `{args.name}` "
+              f"(looked at {target}). Try `atlas q --list`.", file=sys.stderr)
+        return 1
+    cypher = target.read_text()
+    _db, conn = _open_db()
+    try:
+        rs = conn.execute(cypher)
+    except RuntimeError as e:
+        print(f"[atlas q {args.name}] kuzu error: {e}", file=sys.stderr)
+        return 1
+    _print_query_results(rs)
+    return 0
+
+
+def cmd_refs(args: argparse.Namespace) -> int:
+    """First-order references for a Lean ident.
+
+    `atlas refs Equiv.Perm`          — outgoing only (what does X use?)
+    `atlas refs Equiv --incoming`    — incoming only (what uses X?)
+    `atlas refs Equiv.Perm --both`   — both directions
+
+    Looks up REFERENCES edges between Commentary nodes (v2 external
+    targets) AND USES edges between Decl nodes (atlas-tagged decls).
+    The two are surfaced together so the user gets a single answer
+    regardless of whether the target is a tagged external or an
+    atlas-tagged internal decl.
+    """
+    ident = args.ident
+    _db, conn = _open_db()
+    direction_out = args.direction != "incoming"
+    direction_in = args.direction != "outgoing"
+
+    def fetch(query: str, **params) -> list[tuple]:
+        try:
+            rs = conn.execute(query, params)
+        except RuntimeError as e:
+            print(f"[atlas refs] kuzu error: {e}", file=sys.stderr)
+            sys.exit(1)
+        out = []
+        while rs.has_next():
+            out.append(tuple(rs.get_next()))
+        return out
+
+    found_any = False
+    # Commentary → Commentary (REFERENCES) outgoing
+    if direction_out:
+        rows = fetch(
+            "MATCH (s:Commentary)-[:REFERENCES]->(d:Commentary) "
+            "WHERE s.id = $id OR s.external_target = $id "
+            "RETURN d.id, d.external_target",
+            id=ident,
+        )
+        if rows:
+            found_any = True
+            print(f"=== {ident} → (outgoing REFERENCES) ===")
+            for (did, dext) in rows:
+                print(f"  {did}" + (f"  ({dext})" if dext and dext != did else ""))
+            print()
+    # Commentary → Commentary (REFERENCES) incoming
+    if direction_in:
+        rows = fetch(
+            "MATCH (s:Commentary)-[:REFERENCES]->(d:Commentary) "
+            "WHERE d.id = $id OR d.external_target = $id "
+            "RETURN s.id, s.external_target",
+            id=ident,
+        )
+        if rows:
+            found_any = True
+            print(f"=== {ident} ← (incoming REFERENCES) ===")
+            for (sid, sext) in rows:
+                print(f"  {sid}" + (f"  ({sext})" if sext and sext != sid else ""))
+            print()
+    # Decl → Decl (USES) outgoing
+    if direction_out:
+        rows = fetch(
+            "MATCH (s:Decl {name: $id})-[:USES]->(d:Decl) RETURN d.name",
+            id=ident,
+        )
+        if rows:
+            found_any = True
+            print(f"=== {ident} → (outgoing USES, Decl→Decl) ===")
+            for (dn,) in rows:
+                print(f"  {dn}")
+            print()
+    # Decl → Decl (USES) incoming
+    if direction_in:
+        rows = fetch(
+            "MATCH (s:Decl)-[:USES]->(d:Decl {name: $id}) RETURN s.name",
+            id=ident,
+        )
+        if rows:
+            found_any = True
+            print(f"=== {ident} ← (incoming USES, Decl→Decl) ===")
+            for (sn,) in rows:
+                print(f"  {sn}")
+            print()
+
+    if not found_any:
+        print(f"[atlas refs] no references found for `{ident}`. "
+              f"Verify the ident is correct (case-sensitive) and that "
+              f"the target has at least one tagged neighbor.",
+              file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_show(args: argparse.Namespace) -> int:
@@ -455,6 +611,33 @@ def build_parser() -> argparse.ArgumentParser:
                      help="bundled query name (omit to list)")
     p_q.add_argument("--list", action="store_true", help="list bundled queries")
     p_q.set_defaults(func=cmd_q)
+
+    # refs — first-order references for a Lean ident
+    p_refs = sub.add_parser(
+        "refs",
+        help="show first-order references for a Lean ident",
+        description=(
+            "Print outgoing and/or incoming references for a Lean ident. "
+            "Surfaces both REFERENCES (Commentary→Commentary, from v2 "
+            "external tagging) and USES (Decl→Decl, from atlas-tagged "
+            "decls)."
+        ),
+    )
+    p_refs.add_argument("ident", help="Lean identifier (e.g. `Equiv.Perm`)")
+    p_refs.add_argument(
+        "--direction",
+        choices=["outgoing", "incoming", "both"],
+        default="outgoing",
+        help="reference direction (default: outgoing)",
+    )
+    # Shorthand aliases.
+    p_refs.add_argument("--incoming", dest="direction",
+                        action="store_const", const="incoming",
+                        help="alias for --direction incoming")
+    p_refs.add_argument("--both", dest="direction",
+                        action="store_const", const="both",
+                        help="alias for --direction both")
+    p_refs.set_defaults(func=cmd_refs)
 
     # show
     p_show = sub.add_parser(

@@ -8,3 +8,6 @@ __pycache__/
 # atlas CLI auto-bootstrapped Python venv (kuzu, flask, …)
 .venv/
 blueprint/
+
+# atlas CLI sidecar — auto-generated dump scaffolding
+.atlas/

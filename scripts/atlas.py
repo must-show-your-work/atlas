@@ -451,6 +451,72 @@ def cmd_show(args: argparse.Namespace) -> int:
             print(f"  tags            : {tags}")
         print()
 
+    # #141 Phase 5: Complex lookup. Single-arg form only — the name is
+    # the prefix string (e.g. "1.2.B"). When found, list the complex's
+    # level, its parent (if any), its child complexes, and the
+    # commentary decls that are direct members.
+    if lookup_decl_name:
+        rs = conn.execute(
+            """
+            MATCH (x:Complex {name: $name})
+            RETURN x.name, x.level
+            """,
+            {"name": lookup_decl_name},
+        )
+        while rs.has_next():
+            found_any = True
+            (cx_name, cx_level) = rs.get_next()
+            print(f"=== Complex: {cx_name} (level {cx_level}) ===")
+            # Parent.
+            rs_p = conn.execute(
+                """
+                MATCH (p:Complex)-[:CONTAINS]->(x:Complex {name: $name})
+                RETURN p.name, p.level
+                """,
+                {"name": cx_name},
+            )
+            parents = []
+            while rs_p.has_next():
+                (pn, pl) = rs_p.get_next()
+                parents.append(f"{pn} (level {pl})")
+            if parents:
+                print(f"  parent          : {', '.join(parents)}")
+            # Children.
+            rs_c = conn.execute(
+                """
+                MATCH (x:Complex {name: $name})-[:CONTAINS]->(c:Complex)
+                RETURN c.name, c.level ORDER BY c.name
+                """,
+                {"name": cx_name},
+            )
+            children = []
+            while rs_c.has_next():
+                (cn, cl) = rs_c.get_next()
+                children.append(f"{cn} (level {cl})")
+            if children:
+                print(f"  contains        : {', '.join(children)}")
+            # Members — commentaries MEMBER_OF this complex.
+            rs_m = conn.execute(
+                """
+                MATCH (c:Commentary)-[:MEMBER_OF]->(x:Complex {name: $name})
+                RETURN c.target_kind, c.target_num, c.display_name
+                ORDER BY c.target_num
+                """,
+                {"name": cx_name},
+            )
+            members = []
+            while rs_m.has_next():
+                (mk, mn, md) = rs_m.get_next()
+                label = f"{mk} {mn}"
+                if md:
+                    label += f" — {md}"
+                members.append(label)
+            if members:
+                print(f"  members ({len(members)}):")
+                for m in members:
+                    print(f"    - {m}")
+            print()
+
     # Then try Decl node, if a name lookup was requested.
     if lookup_decl_name:
         rs = conn.execute(

@@ -40,6 +40,7 @@ def test_dump_no_target_returns_two(call_atlas):
             os.environ["ATLAS_TARGET_MODULE"] = old
 
 
+@pytest.mark.slow
 def test_dump_target_via_flag_succeeds(call_atlas, tmp_path):
     """`atlas dump --target=Mereology --no-tactics` against a fresh
     tmpdir runs the full pipeline and produces a kuzu DB.
@@ -71,6 +72,7 @@ def test_dump_target_via_flag_succeeds(call_atlas, tmp_path):
             os.environ["ATLAS_BLUEPRINT_DIR"] = old_bp
 
 
+@pytest.mark.slow
 def test_dump_target_via_env_var_succeeds(call_atlas, tmp_path):
     """`atlas dump` picks up `ATLAS_TARGET_MODULE` from the env when
     no `--target` flag is given. Pins the env-var precedence."""
@@ -99,6 +101,7 @@ def test_dump_target_via_env_var_succeeds(call_atlas, tmp_path):
             os.environ["ATLAS_TARGET_MODULE"] = old_target
 
 
+@pytest.mark.slow
 def test_dump_no_tactics_placeholder_tactics_json(call_atlas, tmp_path):
     """With `--no-tactics`, the pipeline writes `tactics.json = []`
     as a placeholder so the ingest pass doesn't bail. Pins the

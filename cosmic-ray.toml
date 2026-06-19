@@ -31,7 +31,11 @@ excluded-modules = []
 # offending test.
 # cosmic-ray invokes via subprocess (no shell), so wrap in `sh -c` to
 # get env-var interpolation + the PWD-relative blueprint path.
-test-command = "sh -c 'ATLAS_FIXTURE_BLUEPRINT=$PWD/.mutate-fixture .venv/bin/python -m pytest tests/ -x -q --tb=no'"
+# `-m "not slow"` skips tests marked with @pytest.mark.slow — the
+# real `atlas dump` end-to-end tests in particular. Those would
+# add ~50s per mutant that survives the fast suite; mutation
+# testing for cmd_dump is better served by mock-based tests.
+test-command = "sh -c 'ATLAS_FIXTURE_BLUEPRINT=$PWD/.mutate-fixture .venv/bin/python -m pytest tests/ -m \"not slow\" -x -q --tb=no'"
 
 [cosmic-ray.distributor]
 name = "local"

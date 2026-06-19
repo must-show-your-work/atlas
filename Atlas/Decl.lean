@@ -81,12 +81,20 @@ builtin_initialize
   _root_.Lean.Linter.Extra.UnreachableTactic.addIgnoreTacticKind `Atlas.atlasWhereDecl
   _root_.Lean.Linter.Extra.UnreachableTactic.addIgnoreTacticKind `Atlas.atlasInductiveDecl
 
-/-! ## Phase 2/3 unified decl syntax -/
+/-! ## Phase 2/3 unified decl syntax
+
+The claims-block signature is delegated to Lean's `optDeclSig` /
+`declSig` parsers (the same ones used by `def` / `theorem` / `axiom`).
+These bundle binders + type as a single syntactic unit and handle
+the parser-state interaction with custom notations (`x " ≼ " y =>
+parthood x y` and friends) correctly — an inline
+`(bracketedBinder)* (":" term)?` shape breaks on whitespace-padded
+notations in the type position (#149). -/
 
 scoped syntax (name := atlasDecl)
   (docComment)? "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
-    "claims" (ppSpace bracketedBinder)* (":" term)? ":=" term
+    "claims" Lean.Parser.Command.optDeclSig ":=" term
     ("[/]")?  : command
 
 /-- Body-less variant for `atlas axiom <num> := … claims : T [/]`. The
@@ -98,7 +106,7 @@ scoped syntax (name := atlasDecl)
 scoped syntax (name := atlasAxiomDecl)
   (docComment)? "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
-    "claims" (ppSpace bracketedBinder)* ":" term
+    "claims" Lean.Parser.Command.declSig
     ("[/]")?  : command
 
 /-- `where`-body variant for `class` / `structure` (#145). Body is
@@ -318,6 +326,18 @@ private def mkTacticSeq (tacs : Array (TSyntax `tactic))
     : MacroM (TSyntax ``Lean.Parser.Tactic.tacticSeq) :=
   `(tacticSeq| $[$tacs]*)
 
+/-- A binder produced by `optDeclSig`/`declSig` is a bracketedBinder
+    alt — one of the four concrete kinds below. (The `bracketedBinder`
+    name itself is the alt/parser name, not a node kind.) Bare
+    `binderIdent` (ident or hole) is the fifth option, which atlas
+    doesn't (yet) support — the `expandAtlas*` helpers expect actual
+    `bracketedBinder`s. -/
+private def isBracketedBinderKind (k : SyntaxNodeKind) : Bool :=
+  k == ``Lean.Parser.Term.explicitBinder ∨
+  k == ``Lean.Parser.Term.implicitBinder ∨
+  k == ``Lean.Parser.Term.strictImplicitBinder ∨
+  k == ``Lean.Parser.Term.instBinder
+
 /-! ## Phase 3 elaboration -/
 
 private def elabPhase3
@@ -440,10 +460,22 @@ def elabAtlasDecl : CommandElab := fun stx => do
       "atlas axiom: this form requires `claims : T` (no `:= body`); \
        drop the `:= ...` arm."
   let fields  := stx[5].getArgs
+  -- Layout under `Lean.Parser.Command.optDeclSig`:
+  --   stx[7][0]    = null node containing `(binderIdent | bracketedBinder)*`
+  --   stx[7][1]    = optType (null node wrapping optional typeSpec)
+  --   stx[7][1][0] = typeSpec = `:` + term  (only when typeSpec is present)
+  let sigNode    := stx[7]
+  let binderArgs := sigNode[0].getArgs
   let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
-    stx[7].getArgs.map fun s => ⟨s⟩
-  let body : Term := ⟨stx[10]⟩
-  let tyGroup := stx[8]
+    binderArgs.filterMap fun s =>
+      if isBracketedBinderKind s.getKind then some ⟨s⟩ else none
+  for s in binderArgs do
+    if !isBracketedBinderKind s.getKind then
+      throwErrorAt s
+        "atlas decl: bare-ident binders not yet supported on `claims`; wrap as `(x : T)`"
+  let body : Term := ⟨stx[9]⟩
+  let optType := sigNode[1]
+  let tyGroup := if optType.getNumArgs == 0 then Syntax.missing else optType[0]
   -- Phase 3 detection: body is `by <tacs>` and contains ≥ 1 `result` node.
   let isPhase3 : Bool ←
     match body with
@@ -569,10 +601,19 @@ def elabAtlasAxiomDecl : CommandElab := fun stx => do
       s!"atlas {kind}: this form (no `:= body`) is reserved for `atlas axiom`; \
          add a `:= body` arm or change the kind to `axiom`"
   let fields  := stx[5].getArgs
+  -- Layout under `Lean.Parser.Command.declSig`:
+  --   stx[7][0]    = null node containing `(binderIdent | bracketedBinder)*`
+  --   stx[7][1]    = typeSpec = `:` + term (REQUIRED)
+  let sigNode    := stx[7]
+  let binderArgs := sigNode[0].getArgs
   let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
-    stx[7].getArgs.map fun s => ⟨s⟩
-  -- Layout: [8] ":", [9] type
-  let ty : Term := ⟨stx[9]⟩
+    binderArgs.filterMap fun s =>
+      if isBracketedBinderKind s.getKind then some ⟨s⟩ else none
+  for s in binderArgs do
+    if !isBracketedBinderKind s.getKind then
+      throwErrorAt s
+        "atlas axiom: bare-ident binders not yet supported on `claims`; wrap as `(x : T)`"
+  let ty : Term := ⟨sigNode[1][1]⟩
   let block ← buildBlockFromFields kind numStr fields
   modifyEnv (atlasCommentaryExt.addEntry · block)
   let titleStr := block.displayName?.getD numStr

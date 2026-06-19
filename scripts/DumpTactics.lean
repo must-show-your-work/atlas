@@ -52,21 +52,23 @@ def jsonEscape (s : String) : String :=
     Keep these names stable — the corresponding CSS lives in
     `scripts/graph.html`. -/
 def tokenClass : Token.Kind → String
-  | .keyword ..        => "lean-kw"
-  | .const _ _ _ true  => "lean-def"      -- definition site
-  | .const ..          => "lean-const"    -- reference to a constant
-  | .anonCtor ..       => "lean-ctor"
-  | .var ..            => "lean-var"
-  | .str _             => "lean-str"
-  | .option ..         => "lean-opt"
-  | .docComment        => "lean-doc"
-  | .sort _            => "lean-sort"
-  | .levelVar _        => "lean-lvl"
-  | .levelOp _         => "lean-lvl"
-  | .levelConst _      => "lean-lvl"
-  | .moduleName _      => "lean-mod"
-  | .withType _        => "lean-typed"
-  | .unknown           => "lean-unk"
+  | .keyword ..          => "lean-kw"
+  -- SubVerso's `Token.Kind.const` gained a trailing `Option String`
+  -- arg (signature kind); position 4 is still the `isDef : Bool`.
+  | .const _ _ _ true _  => "lean-def"      -- definition site
+  | .const ..            => "lean-const"    -- reference to a constant
+  | .anonCtor ..         => "lean-ctor"
+  | .var ..              => "lean-var"
+  | .str _               => "lean-str"
+  | .option ..           => "lean-opt"
+  | .docComment          => "lean-doc"
+  | .sort _              => "lean-sort"
+  | .levelVar _          => "lean-lvl"
+  | .levelOp _           => "lean-lvl"
+  | .levelConst _        => "lean-lvl"
+  | .moduleName _        => "lean-mod"
+  | .withType _          => "lean-typed"
+  | .unknown             => "lean-unk"
 
 /-- Walk a `Highlighted` tree, emitting HTML. Tactic spans and
     info spans are flattened (we don't surface their goal/message
@@ -113,16 +115,18 @@ partial def collectTactics
   | .span _ inner => collectTactics posToLine inner
   | _ => []
 
-/-- Discover every `Geometry/**/*.lean` file (relative to the project
+/-- Discover every `<root>/**/*.lean` file (relative to the project
     root) and convert each to its module name. Matches the discovery
-    logic in `scripts/DumpDecls.lean`. -/
-partial def discoverGeometryModules (root : String) : IO (Array Name) := do
+    logic in `scripts/DumpDecls.lean`. `root` is a relative directory
+    path (e.g. `"Mereology"` or `"Geometry"`). -/
+partial def discoverModulesUnder (root : String) : IO (Array Name) := do
   let mut out : Array Name := #[]
+  if !(← System.FilePath.pathExists root) then return out
   let entries ← System.FilePath.readDir root
   for entry in entries do
     let path := entry.path
     if (← path.isDir) then
-      out := out ++ (← discoverGeometryModules path.toString)
+      out := out ++ (← discoverModulesUnder path.toString)
     else if path.extension == some "lean" then
       let rel := path.toString
       let cleaned := if rel.startsWith "./" then rel.drop 2 else rel
@@ -143,13 +147,13 @@ structure DeclEntry where
     are treated as stale and regenerated. -/
 def cacheVersion : String := "v1"
 
-/-- Per-module cache directory. One file per module; contains the
-    pre-formatted JSON entry fragments (matches the master file's
-    on-disk format so loading is just a concatenation). -/
-def cacheDir : System.FilePath := ⟨"blueprint/highlighted-cache"⟩
+/-- Per-module cache directory under the active blueprint. One file
+    per module; contents are pre-formatted JSON entry fragments matching
+    the master file's on-disk format so loading is just a concatenation. -/
+def cacheDirIn (bpDir : String) : System.FilePath := ⟨s!"{bpDir}/highlighted-cache"⟩
 
-def cacheFileFor (mod : Name) : System.FilePath :=
-  cacheDir / (mod.toString ++ ".cache")
+def cacheFileFor (bpDir : String) (mod : Name) : System.FilePath :=
+  cacheDirIn bpDir / (mod.toString ++ ".cache")
 
 /-- Cache file layout:
 
@@ -191,9 +195,9 @@ unsafe def loadCache (cf : System.FilePath)
   if !versionOk then return none
   return some (html, tactics)
 
-unsafe def writeCache (cf : System.FilePath)
+unsafe def writeCache (bpDir : String) (cf : System.FilePath)
     (html tactics : Array String) : IO Unit := do
-  IO.FS.createDirAll cacheDir
+  IO.FS.createDirAll (cacheDirIn bpDir)
   let body :=
     "__VERSION__\n" ++ cacheVersion ++ "\n" ++
     "__HTML__\n" ++ String.intercalate "\n" html.toList ++ "\n" ++
@@ -295,7 +299,7 @@ unsafe def processModuleAt (modName : Name) (srcPath : System.FilePath)
     source. Designed to be called from the orchestrator
     (`scripts/run_dumptactics.py`), one subprocess per module, so RAM
     from each module's Mathlib import is released between calls. -/
-unsafe def runOne (modString : String) : IO Unit := do
+unsafe def runOne (bpDir : String) (modString : String) : IO Unit := do
   initSearchPath (← findSysroot)
   enableInitializersExecution
   let mod := modString.toName
@@ -306,7 +310,7 @@ unsafe def runOne (modString : String) : IO Unit := do
   | none =>
     IO.eprintln s!"[dumptactics] {mod}: source not found"
   | some srcPath =>
-    let cf := cacheFileFor mod
+    let cf := cacheFileFor bpDir mod
     if (← cacheUpToDate cf srcPath) then
       IO.eprintln s!"[dumptactics] {mod}: cache up-to-date, skipping"
       return
@@ -328,14 +332,16 @@ unsafe def runOne (modString : String) : IO Unit := do
           "  {\"decl\":\"" ++ nameEsc ++
           "\",\"tactic\":\"" ++ tacEsc ++
           "\",\"line\":" ++ toString line ++ "}"
-    writeCache cf moduleHtml moduleTactics
+    writeCache bpDir cf moduleHtml moduleTactics
     IO.eprintln s!"[dumptactics] {mod}: wrote {moduleHtml.size} decls, {moduleTactics.size} tactics"
 
-unsafe def runAll : IO Unit := do
+unsafe def runAll (target : String) (bpDir : String) : IO Unit := do
   initSearchPath (← findSysroot)
   enableInitializersExecution
-  let modules ← discoverGeometryModules "Geometry"
-  IO.eprintln s!"[dumptactics] discovered {modules.size} modules"
+  let targetDir := target.replace "." "/"
+  let modules ← discoverModulesUnder targetDir
+  IO.eprintln s!"[dumptactics] target={target} discovered {modules.size} modules"
+  IO.FS.createDirAll bpDir
 
   let sp ← Compat.initSrcSearchPath
   let sp : SearchPath :=
@@ -355,7 +361,7 @@ unsafe def runAll : IO Unit := do
     | none =>
       IO.eprintln s!"[dumptactics] ({idx}/{modules.size}) {mod} — no source found, skipping"
     | some srcPath =>
-      let cf := cacheFileFor mod
+      let cf := cacheFileFor bpDir mod
       -- Try the cache first. `reused?` is `true` iff we successfully
       -- loaded a fresh, version-matched cache; otherwise we fall
       -- through to re-elaboration.
@@ -396,7 +402,7 @@ unsafe def runAll : IO Unit := do
         if pairs.isEmpty then
           IO.eprintln s!"[dumptactics]   ↳ no decls extracted from {mod}; cache NOT written"
         else
-          writeCache cf moduleHtml moduleTactics
+          writeCache bpDir cf moduleHtml moduleTactics
         htmlEntries := htmlEntries ++ moduleHtml
         tacticEntries := tacticEntries ++ moduleTactics
 
@@ -405,34 +411,45 @@ unsafe def runAll : IO Unit := do
       -- htmlEntries is just an array of pre-formatted JSON fragments.
       let htmlJson :=
         "{\n" ++ String.intercalate ",\n" htmlEntries.toList ++ "\n}\n"
-      IO.FS.writeFile "blueprint/highlighted.json" htmlJson
+      IO.FS.writeFile s!"{bpDir}/highlighted.json" htmlJson
       let tacticsJson :=
         "[\n" ++ String.intercalate ",\n" tacticEntries.toList ++ "\n]\n"
-      IO.FS.writeFile "blueprint/tactics.json" tacticsJson
+      IO.FS.writeFile s!"{bpDir}/tactics.json" tacticsJson
 
-  IO.FS.createDirAll "blueprint"
   let htmlJson :=
     "{\n" ++ String.intercalate ",\n" htmlEntries.toList ++ "\n}\n"
-  IO.FS.writeFile "blueprint/highlighted.json" htmlJson
+  IO.FS.writeFile s!"{bpDir}/highlighted.json" htmlJson
   let tacticsJson :=
     "[\n" ++ String.intercalate ",\n" tacticEntries.toList ++ "\n]\n"
-  IO.FS.writeFile "blueprint/tactics.json" tacticsJson
-  IO.eprintln s!"[dumptactics] wrote {htmlEntries.size} highlighted decls → blueprint/highlighted.json"
-  IO.eprintln s!"[dumptactics] wrote {tacticEntries.size} tactic occurrences → blueprint/tactics.json"
+  IO.FS.writeFile s!"{bpDir}/tactics.json" tacticsJson
+  IO.eprintln s!"[dumptactics] wrote {htmlEntries.size} highlighted decls → {bpDir}/highlighted.json"
+  IO.eprintln s!"[dumptactics] wrote {tacticEntries.size} tactic occurrences → {bpDir}/tactics.json"
   IO.eprintln s!"[dumptactics] {cachedCount} from cache, {processedCount} re-elaborated"
 
 /-- Entry point.
-    - `lake exe dumptactics MODULE` — process one module, write its
-      cache, exit. Designed for `scripts/run_dumptactics.py` so each
-      module gets its own process (RAM released between modules).
-    - `lake exe dumptactics` — legacy in-process loop over every
-      module. Still useful for one-shot debugging but tends to OOM on
-      heavy umbrella modules. -/
+    - `lake exe dumptactics` — runAll, target from `ATLAS_TARGET_MODULE`.
+      In-process loop over every module under the target. OOM-prone on
+      heavy umbrella modules (Mathlib-driven).
+    - `lake exe dumptactics MODULE` — runOne `MODULE`, write its cache,
+      exit. Designed for `scripts/run_dumptactics.py` so each module
+      gets its own process (RAM released between modules). `MODULE` is
+      a dotted Lean module name (e.g. `Mereology.Ch5`).
+    `ATLAS_BLUEPRINT_DIR` (default `blueprint/`) controls all output
+    paths and the per-module cache. -/
 unsafe def main (args : List String) : IO Unit := do
+  let bpDir := (← IO.getEnv "ATLAS_BLUEPRINT_DIR").getD "blueprint"
   match args with
-  | [mod] => runOne mod
-  | [] => runAll
+  | [mod] => runOne bpDir mod
+  | [] =>
+    match (← IO.getEnv "ATLAS_TARGET_MODULE") with
+    | some t => runAll t bpDir
+    | none   =>
+      IO.eprintln "dumptactics: no module arg + no ATLAS_TARGET_MODULE set"
+      IO.eprintln "usage: dumptactics [MODULE_NAME]"
+      IO.eprintln "  no arg  → process every module under ATLAS_TARGET_MODULE"
+      IO.eprintln "  one arg → process just that module and exit"
+      IO.Process.exit 2
   | _ =>
     IO.eprintln "usage: dumptactics [MODULE_NAME]"
-    IO.eprintln "  no arg  → process all modules in-process (legacy; OOM-prone)"
+    IO.eprintln "  no arg  → process every module under ATLAS_TARGET_MODULE"
     IO.eprintln "  one arg → process just that module and exit"

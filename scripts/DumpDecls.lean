@@ -1,8 +1,16 @@
 import Lean
-import Geometry
 import Atlas
 
-/-! Dump every atlas-tagged declaration to `blueprint/decls.json`.
+/-! Dump every atlas-tagged declaration to `<ATLAS_BLUEPRINT_DIR>/decls.json`.
+
+    Usage:
+      lake exe dumpdecls <Target>     # e.g. `Mereology`, `Geometry`, `HighTide`
+      ATLAS_TARGET_MODULE=Mereology lake exe dumpdecls
+
+    The target's olean must be already built (the script doesn't run
+    `lake build` itself — that's the orchestrator's job). Source files
+    are discovered relative to the project root from the directory
+    matching the dotted target (e.g. `Mereology` → `Mereology/`).
 
     Filter scope = atlas tagging. A declaration only appears in the
     output if it carries an `@[atlas …]` attribute (i.e. was introduced
@@ -228,8 +236,8 @@ def optStr (s? : Option String) : String :=
 /-- JSON for one `CommentaryBlock`, with target decl resolved via
     the atlas state. `targetKind` / `targetNum` are looked up; the
     resulting decl name (or names, in the paired-decl case) is
-    emitted as `decl`. If lookup fails the entry still goes out with
-    `decl: null` so the viewer/dev can see something went wrong. -/
+    emitted as `decl`. Mirrors `Atlas.Dump.cbJson` so the JSON shape
+    stays canonical across both writers; keep them in sync. -/
 def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.CommentaryBlock)
     : String :=
   -- v2 #135: when externalTarget? is set, the commentary targets a bare Lean
@@ -256,9 +264,25 @@ def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.Comme
     "[" ++ (cb.aliasList.toList.map (fun n => s!"\"{jsonEscape n.toString}\"")
             |> String.intercalate ",") ++ "]"
   let aliasRefsJson :=
-    "[" ++ (cb.aliasRefs.toList.map
-              (fun (k, n) => s!"{{\"kind\":\"{jsonEscape k}\",\"num\":\"{jsonEscape n}\"}}")
-            |> String.intercalate ",") ++ "]"
+    let entries := cb.aliasRefs.toList.map fun (k, n) =>
+      "{\"kind\":\"" ++ jsonEscape k ++ "\",\"num\":\"" ++ jsonEscape n ++ "\"}"
+    "[" ++ String.intercalate "," entries ++ "]"
+  let alternateOfJson :=
+    match cb.alternateOf? with
+    | none        => "null"
+    | some (k, n) =>
+      "{\"kind\":\"" ++ jsonEscape k ++ "\",\"num\":\"" ++ jsonEscape n ++ "\"}"
+  -- Natural complexes (Phase 5): each decl is a member of every
+  -- proper prefix of its atlas num (`1.2.B.a` → `1.2.B`, `1.2`, `1`).
+  let complexPathJson :=
+    match cb.externalTarget? with
+    | some _ => "[]"
+    | none =>
+      let segs := cb.targetNum.splitOn "."
+      let n := segs.length
+      let prefixes : List String := (List.range (n - 1)).map fun i =>
+        (segs.take (i + 1) |> String.intercalate ".")
+      "[" ++ String.intercalate "," (prefixes.map fun p => s!"\"{jsonEscape p}\"") ++ "]"
   let tagsJson :=
     "[" ++ (cb.tagList.toList.map (fun t => s!"\"{jsonEscape t}\"")
             |> String.intercalate ",") ++ "]"
@@ -272,9 +296,12 @@ def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.Comme
     s!"\"name\":{optStr cb.displayName?}",
     s!"\"aliases\":{aliasesJson}",
     s!"\"alias_refs\":{aliasRefsJson}",
+    s!"\"alternate_of\":{alternateOfJson}",
+    s!"\"complex_path\":{complexPathJson}",
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",
-    s!"\"tags\":{tagsJson}"
+    s!"\"tags\":{tagsJson}",
+    s!"\"suppressed\":{if cb.suppressed then "true" else "false"}"
   ]
   "{" ++ String.intercalate "," fields.toList ++ "}"
 
@@ -283,16 +310,21 @@ def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.Comme
 def commentaryBlocksFromImports (env : Environment) : Array Atlas.CommentaryBlock :=
   markersFromImports Atlas.atlasCommentaryExt env
 
-/-- Every `Geometry/**/*.lean` we can find with a built `.olean`. Used
+/-- Every `<root>/**/*.lean` we can find with a built `.olean`. Used
     to import work-in-progress files that aren't transitively reached
-    from `Geometry.lean` yet but have nonetheless been compiled. -/
-partial def discoverGeometryModules (root : String) : IO (Array Name) := do
+    from the umbrella `<root>.lean` yet but have nonetheless been
+    compiled. `root` is a relative directory path (e.g. `"Mereology"`
+    or `"Geometry"`). -/
+partial def discoverModulesUnder (root : String) : IO (Array Name) := do
   let mut out : Array Name := #[]
+  -- Caller may pass a directory that doesn't exist (target with no
+  -- sub-modules, only a single umbrella file). Treat as empty.
+  if !(← System.FilePath.pathExists root) then return out
   let entries ← System.FilePath.readDir root
   for entry in entries do
     let path := entry.path
     if (← path.isDir) then
-      out := out ++ (← discoverGeometryModules path.toString)
+      out := out ++ (← discoverModulesUnder path.toString)
     else if path.extension == some "lean" then
       let rel := path.toString
       let cleaned := if rel.startsWith "./" then rel.drop 2 else rel
@@ -305,15 +337,32 @@ end DumpDecls
 
 open Lean Meta DumpDecls
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
+  -- Target module: from CLI arg, else `ATLAS_TARGET_MODULE` env, else error.
+  let target ← match args with
+    | [t] => pure t
+    | []  =>
+      match (← IO.getEnv "ATLAS_TARGET_MODULE") with
+      | some t => pure t
+      | none   =>
+        IO.eprintln "dumpdecls: missing target module — pass as argv[0] or set ATLAS_TARGET_MODULE"
+        IO.Process.exit 2
+    | _ =>
+      IO.eprintln "dumpdecls: too many arguments — expected single target module"
+      IO.Process.exit 2
+  let targetName : Name := target.toName
+  -- Source dir convention: a target `Foo.Bar` lives under `Foo/Bar/`.
+  let targetDir := target.replace "." "/"
+  -- Output dir: respect `ATLAS_BLUEPRINT_DIR`, fall back to `blueprint/`.
+  let bpDir := (← IO.getEnv "ATLAS_BLUEPRINT_DIR").getD "blueprint"
   initSearchPath (← findSysroot)
-  let discovered ← discoverGeometryModules "Geometry"
+  let discovered ← discoverModulesUnder targetDir
   let oleanRoot := ".lake/build/lib/lean"
   let buildable ← discovered.filterM fun n => do
     let p := s!"{oleanRoot}/{n.toString.replace "." "/"}.olean"
     return (← System.FilePath.pathExists p)
   let imports : Array Import :=
-    (#[{ module := `Geometry }] : Array Import) ++
+    (#[{ module := targetName }] : Array Import) ++
     buildable.map fun n => { module := n : Import }
   let env ← importModules imports {}
   -- Merge the current and imported atlas state into a single
@@ -344,9 +393,9 @@ def main : IO Unit := do
     return entries
   let (entries, _) ← metaAction.run'.toIO coreCtx coreState
   let json := "[\n" ++ String.intercalate ",\n" entries.toList ++ "\n]"
-  IO.FS.createDirAll "blueprint"
-  IO.FS.writeFile "blueprint/decls.json" json
-  IO.eprintln s!"Wrote {entries.size} atlas-tagged declarations to blueprint/decls.json"
+  IO.FS.createDirAll bpDir
+  IO.FS.writeFile s!"{bpDir}/decls.json" json
+  IO.eprintln s!"Wrote {entries.size} atlas-tagged declarations to {bpDir}/decls.json"
   -- Inline commentary markers: `quoting`, `comment`, `page break`.
   -- Walk imported entries explicitly (mirrors the atlas decls walk
   -- above). Combine all three into `blueprint/markers.json` since the
@@ -385,8 +434,8 @@ def main : IO Unit := do
     ",\n  \"fixme\": " ++ kindArrayJson `fixme ++
     ",\n  \"detail\": " ++ kindArrayJson `detail ++
     "\n}"
-  IO.FS.writeFile "blueprint/markers.json" markersJson
-  IO.eprintln s!"Wrote {quotingMarkers.size} quoting / {commentMarkers.size} comment / {pageBreakMarkers.size} page-break / {inlineMarkers.size} inline markers to blueprint/markers.json"
+  IO.FS.writeFile s!"{bpDir}/markers.json" markersJson
+  IO.eprintln s!"Wrote {quotingMarkers.size} quoting / {commentMarkers.size} comment / {pageBreakMarkers.size} page-break / {inlineMarkers.size} inline markers to {bpDir}/markers.json"
   -- Commentary blocks (per-decl atlas metadata). Target resolved
   -- here by walking the merged atlas state.
   let commentaryBlocks :=
@@ -402,5 +451,5 @@ def main : IO Unit := do
     "[\n" ++ String.intercalate ",\n"
               ((commentaryBlocks.map (commentaryBlockJson declByKindNum)).toList)
             ++ "\n]"
-  IO.FS.writeFile "blueprint/commentary.json" commentaryJson
-  IO.eprintln s!"Wrote {commentaryBlocks.size} commentary blocks to blueprint/commentary.json"
+  IO.FS.writeFile s!"{bpDir}/commentary.json" commentaryJson
+  IO.eprintln s!"Wrote {commentaryBlocks.size} commentary blocks to {bpDir}/commentary.json"

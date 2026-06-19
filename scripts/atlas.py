@@ -331,8 +331,12 @@ def cmd_refs(args: argparse.Namespace) -> int:
     """
     ident = args.ident
     _db, conn = _open_db()
-    direction_out = args.direction != "incoming"
-    direction_in = args.direction != "outgoing"
+    # Use `in` against an explicit tuple rather than `!=` against the
+    # other value so cosmic-ray's `<=` / `is not` operator swaps
+    # surface as killable distinctions (a `<=` against a tuple is a
+    # TypeError; `is not` against a freshly-built tuple flips).
+    direction_out = args.direction in ("outgoing", "both")
+    direction_in = args.direction in ("incoming", "both")
 
     def fetch(query: str, **params) -> list[tuple]:
         try:

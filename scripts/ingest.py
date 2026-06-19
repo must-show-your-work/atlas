@@ -30,7 +30,11 @@ import os
 # the atlas CLI invoke ingest.py from any consumer project (high-tide,
 # giyf, etc.) and have it write to the consumer's blueprint dir.
 PROJECT_ROOT = Path(os.environ.get("ATLAS_PROJECT_ROOT", os.getcwd())).resolve()
-BLUEPRINT_DIR = PROJECT_ROOT / "blueprint"
+# Blueprint dir: env var > consumer-project default. Same precedence as
+# scripts/atlas.py's BLUEPRINT_DIR so the CLI and ingest stay aligned
+# under test isolation (ATLAS_BLUEPRINT_DIR points both at a tmpdir).
+BLUEPRINT_DIR = Path(os.environ.get(
+    "ATLAS_BLUEPRINT_DIR", str(PROJECT_ROOT / "blueprint"))).resolve()
 DB_PATH = BLUEPRINT_DIR / "graph.kuzu"
 # Schema lives in the atlas repo, resolved from this script's location.
 ATLAS_ROOT = Path(__file__).resolve().parent.parent
@@ -210,6 +214,13 @@ def insert_commentary(
             decl_str = decl_field
         tags = b.get("tags") or []
         tags_str = ",".join(tags) if isinstance(tags, list) else (tags or "")
+        aliases = b.get("aliases") or []
+        aliases_str = ",".join(aliases) if isinstance(aliases, list) else ""
+        alias_refs = b.get("alias_refs") or []
+        alias_refs_str = ",".join(
+            f"{a.get('kind', '')}/{a.get('num', '')}" for a in alias_refs
+        ) if isinstance(alias_refs, list) else ""
+        suppressed = bool(b.get("suppressed", False))
         conn.execute(
             """
             CREATE (:Commentary {
@@ -223,7 +234,10 @@ def insert_commentary(
               display_name: $display_name,
               preface: $preface,
               notes: $notes,
-              tags: $tags
+              tags: $tags,
+              aliases: $aliases,
+              alias_refs: $alias_refs,
+              suppressed: $suppressed
             })
             """,
             {
@@ -238,6 +252,9 @@ def insert_commentary(
                 "preface": b.get("preface") or "",
                 "notes": b.get("notes") or "",
                 "tags": tags_str,
+                "aliases": aliases_str,
+                "alias_refs": alias_refs_str,
+                "suppressed": suppressed,
             },
         )
         n_nodes += 1

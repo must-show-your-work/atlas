@@ -149,6 +149,7 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",
     s!"\"tags\":{tagsJson}",
+    s!"\"suppressed\":{if cb.suppressed then "true" else "false"}",
     s!"\"uses\":{usesJson}"
   ]
   "{" ++ String.intercalate "," fields.toList ++ "}"
@@ -196,8 +197,13 @@ def dumpCommentary (target : Name) : IO Unit := do
                       | some n => collectReferencedTaggedNames env n tagged
                       | none   => #[]
                     cbJson uses cb) ++ "]"
-  IO.FS.createDirAll "blueprint"
-  IO.FS.writeFile "blueprint/commentary.json" json
-  IO.eprintln s!"Atlas.Dump: wrote blueprint/commentary.json"
+  -- Output dir: respect `ATLAS_BLUEPRINT_DIR` so the Python wrapper can
+  -- point the dump at a tmpdir under test isolation. Default is
+  -- `blueprint/` relative to cwd.
+  let bp ← IO.getEnv "ATLAS_BLUEPRINT_DIR"
+  let bpDir := bp.getD "blueprint"
+  IO.FS.createDirAll bpDir
+  IO.FS.writeFile s!"{bpDir}/commentary.json" json
+  IO.eprintln s!"Atlas.Dump: wrote {bpDir}/commentary.json"
 
 end Atlas.Dump

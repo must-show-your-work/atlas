@@ -89,7 +89,7 @@ def cmd_dump(args: argparse.Namespace) -> int:
         return 2
 
     cwd = Path.cwd()
-    bp = cwd / "blueprint"
+    bp = BLUEPRINT_DIR
     bp.mkdir(parents=True, exist_ok=True)
 
     # 1. Build the consumer's lake project so Atlas + target are compiled.
@@ -194,11 +194,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _open_db():
-    """Open the kuzu DB at <cwd>/blueprint/graph.kuzu, exit if not present.
+    """Open the kuzu DB at <BLUEPRINT_DIR>/graph.kuzu, exit if not present.
     Returns the (db, conn) pair. Caller doesn't have to close — kuzu
     handles cleanup on process exit."""
     import kuzu
-    db_path = Path.cwd() / "blueprint" / "graph.kuzu"
+    db_path = BLUEPRINT_DIR / "graph.kuzu"
     if not db_path.exists():
         print(f"[atlas] no kuzu DB at {db_path}. "
               f"Run `atlas dump --target <Module>` first.", file=sys.stderr)
@@ -381,8 +381,7 @@ def cmd_show(args: argparse.Namespace) -> int:
     """
     import kuzu  # local import: only needed for this verb
 
-    cwd = Path.cwd()
-    db_path = cwd / "blueprint" / "graph.kuzu"
+    db_path = BLUEPRINT_DIR / "graph.kuzu"
     if not db_path.exists():
         print(
             f"[atlas show] no kuzu DB at {db_path}. "
@@ -425,7 +424,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         WHERE c.id = $lid OR c.external_target = $lid
         RETURN c.id, c.target_kind, c.target_num, c.external_target,
                c.decl, c.page, c.page_end, c.display_name,
-               c.preface, c.notes, c.tags
+               c.preface, c.notes, c.tags, c.aliases, c.alias_refs,
+               c.suppressed
         """,
         {"lid": lookup_id},
     )
@@ -433,7 +433,8 @@ def cmd_show(args: argparse.Namespace) -> int:
     while rs.has_next():
         found_any = True
         row = rs.get_next()
-        (cid, tk, tn, ext, decl, pg, pg_end, name, preface, notes, tags) = row
+        (cid, tk, tn, ext, decl, pg, pg_end, name,
+         preface, notes, tags, aliases, alias_refs, suppressed) = row
         print(f"=== Commentary: {cid} ===")
         print(f"  target_kind     : {tk or '(none)'}")
         print(f"  target_num      : {tn or '(none)'}")
@@ -449,6 +450,12 @@ def cmd_show(args: argparse.Namespace) -> int:
             print(f"  notes           : {notes}")
         if tags:
             print(f"  tags            : {tags}")
+        if aliases:
+            print(f"  aliases         : {aliases}")
+        if alias_refs:
+            print(f"  alias_refs      : {alias_refs}")
+        if suppressed:
+            print(f"  suppressed      : True")
         print()
 
     # #141 Phase 5: Complex lookup. Single-arg form only — the name is

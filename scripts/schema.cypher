@@ -34,6 +34,11 @@ CREATE NODE TABLE Tactic(
 // (external Lean idents — mathlib, Lean core, third-party) and any future
 // internal-target form. The id is the resolved target name when concrete,
 // otherwise the "kind/num" key as a fallback.
+// `aliases` / `alias_refs` are comma-joined strings (Lean idents and
+// `kind/num` respectively); kuzu DDL doesn't take the array shape we
+// want, so split on `,` in the consumer.
+// `suppressed` mirrors the decl's `suppress` field — viewer hides by
+// default but the node is still indexed for queries.
 CREATE NODE TABLE Commentary(
     id STRING PRIMARY KEY,
     target_kind STRING,
@@ -45,7 +50,10 @@ CREATE NODE TABLE Commentary(
     display_name STRING,
     preface STRING,
     notes STRING,
-    tags STRING
+    tags STRING,
+    aliases STRING,
+    alias_refs STRING,
+    suppressed BOOLEAN
 );
 
 // Term-level dependency: a constant referenced inside another's value/proof.

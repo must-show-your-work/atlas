@@ -1,15 +1,21 @@
 # cosmic-ray config — mutation testing for the atlas CLI.
 #
+# Runs inside an isolated git worktree at `../atlas-mutate` so the
+# main checkout is never live-edited mid-sweep (cosmic-ray repeatedly
+# rewrites the target file under test, which collides with normal
+# work otherwise). All paths below are relative to the worktree root.
+#
 # Workflow:
-#   just mutate-init    # build the session DB (enumerates mutations)
+#   just mutate-init    # create worktree (if needed) + enumerate mutations
 #   just mutate         # run mutations against the test suite
-#   just mutate-report  # print the kill-rate report
+#   just mutate-report  # print the per-mutant verdict report
+#   just mutate-rate    # print the overall kill-rate
+#   just mutate-clean   # tear down the worktree
 #
 # The test corpus is `tests/`; the session-scoped fixture rebuilds the
 # kuzu DB once at suite-start (~3s overhead per cosmic-ray subprocess).
 # Total mutation runtime scales as `n_mutations × wall_time_per_pytest_run`
-# so don't expect this to be a per-commit check — it's a periodic /
-# pre-release sweep.
+# so this is a periodic / pre-release sweep, not a per-commit check.
 
 [cosmic-ray]
 module-path = "scripts/atlas.py"

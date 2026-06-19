@@ -74,18 +74,46 @@ pytest:
 
 # Cosmic-ray mutation testing. SLOW — runs the full pytest suite once
 # per mutation. Use as a periodic / pre-release sweep, not per-commit.
-#   `just mutate-init`   — enumerate mutations into the session DB
-#   `just mutate`        — execute the suite per mutation (interruptible;
-#                          resumable by re-running)
-#   `just mutate-report` — kill-rate report against the session DB
-mutate-init:
-    .venv/bin/cosmic-ray init cosmic-ray.toml cr-session.sqlite
+#
+# Runs inside a sibling git worktree at `../atlas-mutate` so the main
+# checkout is never live-edited (cosmic-ray rewrites the target file
+# between mutants; mid-sweep it conflicts with any normal work in the
+# main tree). The worktree is created on first `mutate-init` and kept
+# until `mutate-clean` removes it.
+#
+#   just mutate-init    — provision worktree + enumerate mutations
+#   just mutate         — execute (interruptible; resumable via the
+#                          session DB inside the worktree)
+#   just mutate-report  — per-mutant verdict
+#   just mutate-rate    — overall kill rate
+#   just mutate-clean   — tear down the worktree (sweep is then gone)
+mutate-worktree := "../atlas-mutate"
 
-mutate:
-    .venv/bin/cosmic-ray exec cosmic-ray.toml cr-session.sqlite
+mutate-setup:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -d "{{mutate-worktree}}" ]; then
+        echo "[mutate] worktree exists at {{mutate-worktree}}; reusing"
+    else
+        echo "[mutate] creating worktree at {{mutate-worktree}}"
+        git worktree add "{{mutate-worktree}}" HEAD
+        # Provision the venv inside the worktree so the test command
+        # has its own kuzu/pytest install. `bin/atlas` auto-bootstraps
+        # on first invocation.
+        (cd "{{mutate-worktree}}" && ./bin/atlas version >/dev/null 2>&1) || true
+    fi
+
+mutate-init: mutate-setup
+    cd "{{mutate-worktree}}" && .venv/bin/cosmic-ray init cosmic-ray.toml cr-session.sqlite
+
+mutate: mutate-setup
+    cd "{{mutate-worktree}}" && .venv/bin/cosmic-ray exec cosmic-ray.toml cr-session.sqlite
 
 mutate-report:
-    .venv/bin/cosmic-ray dump cr-session.sqlite | .venv/bin/cr-report
+    cd "{{mutate-worktree}}" && .venv/bin/cosmic-ray dump cr-session.sqlite | .venv/bin/cr-report
 
 mutate-rate:
-    .venv/bin/cosmic-ray dump cr-session.sqlite | .venv/bin/cr-rate
+    cd "{{mutate-worktree}}" && .venv/bin/cosmic-ray dump cr-session.sqlite | .venv/bin/cr-rate
+
+mutate-clean:
+    git worktree remove --force "{{mutate-worktree}}"

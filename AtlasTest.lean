@@ -254,6 +254,7 @@ atlas class 2.0.7 :=
     bar : α → α
   [/]
 
+
 atlas structure 2.0.8 :=
   name "v2 structure smoke test (Baz)"
   claims (n : Nat) where
@@ -265,6 +266,27 @@ atlas instance 2.0.9 :=
   name "v2 instance smoke test (Foo Nat)"
   claims : «v2 class smoke test (Foo)» Nat := { bar := fun n => n + 1 }
   [/]
+
+-- #146: extends clause smoke tests — class extending class, structure
+-- extending structure. Splicing `optDeclSig` + the optional extends
+-- node as single syntax units sidesteps the macro-quote
+-- "more binders?" position problem the inline shape hit.
+atlas class 2.0.7.ext :=
+  name "v2 class smoke test (FooExt)"
+  preface "Class extending Foo; exercises the optDeclSig + extends + where shape."
+  claims (α : Type) extends «v2 class smoke test (Foo)» α where
+    baz : α
+  [/]
+
+atlas structure 2.0.8.ext :=
+  name "v2 structure smoke test (BazExt)"
+  claims (n : Nat) extends «v2 structure smoke test (Baz)» n where
+    extra : Nat
+    extra_bound : extra ≤ n
+  [/]
+
+#check @«v2 class smoke test (FooExt)»
+#check @«v2 structure smoke test (BazExt)»
 
 -- All three are accessible by atlas-num via `ref` AND by French-quote.
 #check @«v2 class smoke test (Foo)»

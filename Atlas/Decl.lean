@@ -109,14 +109,16 @@ scoped syntax (name := atlasAxiomDecl)
     "claims" Lean.Parser.Command.declSig
     ("[/]")?  : command
 
-/-- `where`-body variant for `class` / `structure` (#145). Body is
-    `[: T] where <structFields>` — same shape as Lean's class /
-    structure parser without the `extends` clause. Other kinds are
+/-- `where`-body variant for `class` / `structure` (#145, #146). Body
+    is `<optDeclSig> [extends <parents>] where <structFields>` —
+    same shape as Lean's class / structure parser. Other kinds are
     rejected.
 
-    NOTE: `extends` parses but trips a macro-quote position issue; see
-    follow-on task. Workaround: declare the class natively and attach
-    `atlas commentary for <name> := by …` separately.
+    Implementation note (#146): splicing `optDeclSig` as a single
+    syntax-tree unit (rather than `(bracketedBinder)* (":" term)?`
+    inline) is what unblocks `extends`. The previous inline shape
+    had the macro-quote parser stuck in "more binders?" mode at the
+    position where `extends` should sit.
 
     NOTE: `instance` doesn't sit here because its `where` form uses
     `structInstFields` (assignment-style) rather than `structFields`
@@ -126,8 +128,8 @@ scoped syntax (name := atlasAxiomDecl)
 scoped syntax (name := atlasWhereDecl)
   (docComment)? "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
-    "claims" (ppSpace bracketedBinder)*
-      (":" term)?
+    "claims" Lean.Parser.Command.optDeclSig
+      (Lean.Parser.Command.«extends»)?
       " where " Lean.Parser.Command.structFields
     ("[/]")?  : command
 
@@ -530,9 +532,14 @@ def elabAtlasWhereDecl : CommandElab := fun stx => do
          a structure literal; theorem-flavored / `def` kinds use \
          `:= body` form."
   let fields  := stx[5].getArgs
-  let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
-    stx[7].getArgs.map fun s => ⟨s⟩
-  let tyNode      := stx[8]    -- optional (: term)
+  -- Layout (after #146 / optDeclSig switch):
+  --   stx[7]  = `Lean.Parser.Command.optDeclSig` — binders + optional type
+  --   stx[8]  = `(extends)?` — null-kind node with 0 or 1 children
+  --   stx[10] = structFields
+  let sigStx      : TSyntax ``Lean.Parser.Command.optDeclSig := ⟨stx[7]⟩
+  let extOptNode  := stx[8]
+  let extOpt?     : Option (TSyntax ``Lean.Parser.Command.«extends») :=
+    if extOptNode.getNumArgs == 0 then none else some ⟨extOptNode[0]⟩
   let whereFields : TSyntax ``Lean.Parser.Command.structFields := ⟨stx[10]⟩
   let block ← buildBlockFromFields kind numStr fields
   modifyEnv (atlasCommentaryExt.addEntry · block)
@@ -541,23 +548,13 @@ def elabAtlasWhereDecl : CommandElab := fun stx => do
   let ident   : Ident := mkIdentFrom titleStx.raw (Name.mkSimple titleStr)
   let kindLit := Syntax.mkStrLit kind
   let numLit  := Syntax.mkStrLit numStr
-  let hasTy  := tyNode.getNumArgs ≠ 0
-  let tyStx  : Term := ⟨if hasTy then tyNode[1] else Syntax.missing⟩
   let cmd ← liftMacroM <|
     if kind == "class" then
-      if hasTy then
-        `(@[atlas $kindLit $numLit $titleStx]
-          class $ident:ident $binders:bracketedBinder* : $tyStx where $whereFields:structFields)
-      else
-        `(@[atlas $kindLit $numLit $titleStx]
-          class $ident:ident $binders:bracketedBinder* where $whereFields:structFields)
+      `(@[atlas $kindLit $numLit $titleStx]
+        class $ident:ident $sigStx:optDeclSig $[$extOpt?]? where $whereFields:structFields)
     else  -- structure
-      if hasTy then
-        `(@[atlas $kindLit $numLit $titleStx]
-          structure $ident:ident $binders:bracketedBinder* : $tyStx where $whereFields:structFields)
-      else
-        `(@[atlas $kindLit $numLit $titleStx]
-          structure $ident:ident $binders:bracketedBinder* where $whereFields:structFields)
+      `(@[atlas $kindLit $numLit $titleStx]
+        structure $ident:ident $sigStx:optDeclSig $[$extOpt?]? where $whereFields:structFields)
   elabCommand cmd
 
 /-! ## Inductive elaboration (#145) -/

@@ -111,6 +111,23 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
     | none        => "null"
     | some (k, n) =>
       "{\"kind\":\"" ++ jsonEscape k ++ "\",\"num\":\"" ++ jsonEscape n ++ "\"}"
+  -- #141 Phase 5: natural complex membership. Each decl's atlas num
+  -- implicitly groups it under every prefix of that num. `1.2.B.a` is
+  -- a member of complexes `1.2.B`, `1.2`, and `1`. Computed here from
+  -- the targetNum by splitting on `.` and emitting all proper prefixes
+  -- (excluding the leaf itself — that's the decl, not a complex).
+  -- External-target nodes get an empty path; the frontend's coarse
+  -- view treats them as orphans of their complex's home file.
+  let complexPathJson :=
+    match cb.externalTarget? with
+    | some _ => "[]"
+    | none =>
+      let segs := cb.targetNum.splitOn "."
+      let n := segs.length
+      -- prefixes of length 1..n-1 (skip the leaf == full num)
+      let prefixes : List String := (List.range (n - 1)).map fun i =>
+        (segs.take (i + 1) |> String.intercalate ".")
+      "[" ++ String.intercalate "," (prefixes.map fun p => s!"\"{jsonEscape p}\"") ++ "]"
   let tagsJson :=
     "[" ++ (cb.tagList.toList.map (fun t => s!"\"{jsonEscape t}\"")
             |> String.intercalate ",") ++ "]"
@@ -128,6 +145,7 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
     s!"\"aliases\":{aliasesJson}",
     s!"\"alias_refs\":{aliasRefsJson}",
     s!"\"alternate_of\":{alternateOfJson}",
+    s!"\"complex_path\":{complexPathJson}",
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",
     s!"\"tags\":{tagsJson}",

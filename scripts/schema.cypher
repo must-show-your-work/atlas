@@ -81,3 +81,26 @@ CREATE REL TABLE REFERENCES(FROM Commentary TO Commentary);
 // alternate of" canonical). Populated by ingest.py from the dump's
 // `alternate_of` field.
 CREATE REL TABLE ALTERNATE_OF(FROM Commentary TO Commentary);
+
+// v2 #141 (Phase 5) — natural theorem complexes. A complex is just a
+// prefix of an atlas num: `1.2.B.a` is implicitly a member of
+// complexes `1.2.B` (level 3), `1.2` (level 2), `1` (level 1). The
+// frontend uses this to render progressively-coarser views of the
+// theorem graph (the Vakil "chapter dependency graph" sits at level 1).
+//
+// `name` is the prefix string (e.g. "1.2.B"); `level` is the segment
+// count (the number of dots + 1). Complex nodes are created by
+// ingest.py from each decl's `complex_path` field.
+CREATE NODE TABLE Complex(
+    name STRING PRIMARY KEY,
+    level INT64
+);
+
+// Each Commentary belongs to its prefix complexes. A decl with num
+// `1.2.B.a` has 3 MEMBER_OF edges: → 1.2.B, → 1.2, → 1.
+CREATE REL TABLE MEMBER_OF(FROM Commentary TO Complex);
+
+// Parent-child within the complex hierarchy: `1.2` CONTAINS `1.2.B`
+// CONTAINS `1.2.B.a`. Lets the frontend traverse the tree without
+// having to re-split strings.
+CREATE REL TABLE CONTAINS(FROM Complex TO Complex);

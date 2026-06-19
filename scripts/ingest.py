@@ -298,7 +298,58 @@ def insert_commentary(
             },
         )
         n_alt_edges += 1
-    return (n_nodes, n_edges + n_ref_edges + n_alt_edges)
+
+    # Fourth pass: natural complexes (#141 Phase 5). Each decl's
+    # `complex_path` is the list of prefix-num strings — e.g.
+    # `1.2.B.a` → ["1", "1.2", "1.2.B"]. Create dedup'd Complex
+    # nodes, MEMBER_OF edges from each Commentary to each prefix,
+    # and CONTAINS edges between adjacent complex levels.
+    seen_complexes: set[str] = set()
+    contains_pairs: set[tuple[str, str]] = set()
+    n_complex_nodes = 0
+    n_member_edges = 0
+    n_contains_edges = 0
+    for b in blocks:
+        path = b.get("complex_path") or []
+        for level, name in enumerate(path, start=1):
+            if name not in seen_complexes:
+                conn.execute(
+                    "CREATE (:Complex {name: $n, level: $l})",
+                    {"n": name, "l": level},
+                )
+                seen_complexes.add(name)
+                n_complex_nodes += 1
+            # MEMBER_OF: this commentary → this complex
+            conn.execute(
+                """
+                MATCH (c:Commentary {target_kind: $sk, target_num: $sn}),
+                      (x:Complex {name: $cn})
+                CREATE (c)-[:MEMBER_OF]->(x)
+                """,
+                {
+                    "sk": b["target_kind"], "sn": b["target_num"],
+                    "cn": name,
+                },
+            )
+            n_member_edges += 1
+        # CONTAINS edges between adjacent prefix complexes — parent → child.
+        # Each consecutive pair in path gets an edge if we haven't already.
+        for parent, child in zip(path, path[1:]):
+            if (parent, child) in contains_pairs:
+                continue
+            conn.execute(
+                """
+                MATCH (p:Complex {name: $pn}), (c:Complex {name: $cn})
+                CREATE (p)-[:CONTAINS]->(c)
+                """,
+                {"pn": parent, "cn": child},
+            )
+            contains_pairs.add((parent, child))
+            n_contains_edges += 1
+    return (
+        n_nodes + n_complex_nodes,
+        n_edges + n_ref_edges + n_alt_edges + n_member_edges + n_contains_edges,
+    )
 
 
 def insert_tactics(conn: kuzu.Connection, tac_entries: list[dict]) -> tuple[int, int, int]:

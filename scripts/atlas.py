@@ -102,7 +102,10 @@ def cmd_dump(args: argparse.Namespace) -> int:
     Mathlib-heavy targets. Useful for fast CI loops; production
     sweeps should leave it on.
     """
-    target = args.target or DEFAULT_TARGET
+    # Read `ATLAS_TARGET_MODULE` at call time so in-process callers
+    # can set the env var per invocation. Subprocess callers see the
+    # import-time `DEFAULT_TARGET` since their interpreter is fresh.
+    target = args.target or os.environ.get("ATLAS_TARGET_MODULE", DEFAULT_TARGET)
     if not target:
         print(
             "[atlas dump] no target module given. Pass --target <Module> "
@@ -112,7 +115,7 @@ def cmd_dump(args: argparse.Namespace) -> int:
         return 2
 
     cwd = Path.cwd()
-    bp = BLUEPRINT_DIR
+    bp = _blueprint_dir()
     bp.mkdir(parents=True, exist_ok=True)
 
     # Subprocess env: the Lean dumpers read these via `IO.getEnv`;

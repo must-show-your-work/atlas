@@ -9,15 +9,7 @@ Three relevant tactic linters:
 | `linter.extra.unreachableTactic` (Lean core)   | Lean stdlib          | Yes — handled in   |
 |                                                |                      | `Atlas/Decl.lean`  |
 | `linter.unreachableTactic` (Batteries)         | Batteries            | Yes — handled here |
-| `linter.unusedTactic` (Mathlib)                | Mathlib              | No (module-private)|
-
-Consumers using Mathlib's `linter.unusedTactic` still need:
-
-  set_option linter.unusedTactic false
-
-at the top of any file with Phase 3 `result`-block decls, until
-Mathlib exposes its `addIgnoreTacticKind` (or we add a fake-TacticInfo
-push from the atlas decl elab to satisfy the eraser).
+| `linter.unusedTactic` (Mathlib)                | Mathlib              | Handled in `Atlas/Decl.lean` via fake-TacticInfo push (#147) |
 
 Usage from a consumer:
 
@@ -27,6 +19,8 @@ Usage from a consumer:
 `Atlas/Decl.lean` registers our atlas decl kinds with Lean core's
 ignore set unconditionally, so the Lean-core linter is always
 quiet. This file adds the same registration for Batteries.
+Mathlib's `linter.unusedTactic` is silenced by the fake-TacticInfo
+push in `processClaimsTactics` — see #147 for the design.
 -/
 
 import Atlas.Decl

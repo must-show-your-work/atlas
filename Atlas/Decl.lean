@@ -303,6 +303,23 @@ private def processClaimsTactics
       `(tactic| have $localIdent:ident : $ty := $wrappedBody)
     indices := indices.push newTacs.size
     newTacs := newTacs.push haveTac
+    -- Push a fake `TacticInfo` into the InfoTree pointing at the
+    -- original `result` syntax node, with `goalsBefore != goalsAfter`,
+    -- so Mathlib's `linter.unusedTactic` eraser finds an entry whose
+    -- range matches the result's source range and erases the
+    -- "tactic does nothing" warning. Mathlib's
+    -- `addIgnoreTacticKind` is module-private in Lean 4.31's module
+    -- system, so we can't extend its ignore set the way we did for
+    -- Lean-core and Batteries (see `Atlas/Compat/Mathlib.lean`).
+    -- This is #147's path-(b) fix.
+    pushInfoLeaf <| .ofTacticInfo {
+      elaborator  := decl_name%
+      stx         := tac
+      mctxBefore  := {}
+      goalsBefore := [⟨`Atlas.atlasResultFakeMVar⟩]
+      mctxAfter   := {}
+      goalsAfter  := []
+    }
     metas := metas.push {
       subNum := subNum, letter? := letter?, name? := name?
       ty := ty, origStx := tac

@@ -209,21 +209,40 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return _serve(ATLAS_ROOT, PROJECT_ROOT, args.host, args.port)
 
 
+# Module-level cache so repeat in-process calls (test fixture,
+# embedded use) reuse one Database handle. Without this kuzu would
+# acquire the file lock on the first open and reject subsequent opens
+# in the SAME process — and Python's GC isn't deterministic enough
+# to release between calls. Keyed by `(blueprint_path, read_only)`
+# so a switch in either invalidates the cache cleanly.
+_DB_CACHE: dict = {}
+
+
 def _open_db():
     """Open the kuzu DB at <BLUEPRINT_DIR>/graph.kuzu, exit if not present.
-    Returns the (db, conn) pair. Caller doesn't have to close — kuzu
-    handles cleanup on process exit."""
+
+    Cached per `(blueprint_path, read_only)` — subsequent calls in the
+    same process get the same `(db, conn)` pair back. Subprocess
+    callers see no cache (fresh interpreter per call); the cache is
+    a no-op for them.
+    """
     import kuzu
     db_path = _blueprint_dir() / "graph.kuzu"
     if not db_path.exists():
         print(f"[atlas] no kuzu DB at {db_path}. "
               f"Run `atlas dump --target <Module>` first.", file=sys.stderr)
         sys.exit(1)
+    key = (str(db_path), True)
+    cached = _DB_CACHE.get(key)
+    if cached is not None:
+        return cached
     # `read_only=True` lets multiple processes open the same DB
     # concurrently (pytest-xdist + cosmic-ray parallel). All atlas
     # CLI verbs except `dump` / `import` are read-only.
     db = kuzu.Database(str(db_path), read_only=True)
-    return db, kuzu.Connection(db)
+    pair = (db, kuzu.Connection(db))
+    _DB_CACHE[key] = pair
+    return pair
 
 
 def _print_query_results(rs) -> int:
@@ -433,11 +452,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         )
         return 2
 
-    # `read_only=True` lets multiple processes open the same DB
-    # concurrently (pytest-xdist + cosmic-ray parallel). All atlas
-    # CLI verbs except `dump` / `import` are read-only.
-    db = kuzu.Database(str(db_path), read_only=True)
-    conn = kuzu.Connection(db)
+    db, conn = _open_db()
 
     # Try Commentary node first.
     rs = conn.execute(

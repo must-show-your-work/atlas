@@ -96,12 +96,11 @@ def atlas_blueprint(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="session")
-def run_atlas(atlas_blueprint: Path):
-    """Return a helper that invokes `atlas <args>` against the session blueprint.
-
-    Always runs with `cwd=ATLAS_ROOT` and `ATLAS_BLUEPRINT_DIR` pointed at
-    the session blueprint dir. Returns the raw CompletedProcess so tests
-    can assert on `returncode`, `stdout`, `stderr` individually.
+def run_atlas_subprocess(atlas_blueprint: Path):
+    """Subprocess-flavored invoker: spawns `bin/atlas <args>` as a
+    child process and returns the `CompletedProcess`. Slow (~1s per
+    call: fork + Python init + kuzu init) but end-to-end. Use for
+    explicit integration coverage.
     """
 
     def _run(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -116,6 +115,20 @@ def run_atlas(atlas_blueprint: Path):
         )
 
     return _run
+
+
+@pytest.fixture(scope="session")
+def run_atlas(call_atlas):
+    """Default `run_atlas` is the FAST in-process path now. Same
+    `(returncode, stdout, stderr)` shape as the subprocess form, so
+    existing tests work unchanged.
+
+    Switch a specific test to `run_atlas_subprocess` if you need the
+    real subprocess boundary (env handling, sys.exit semantics,
+    packaging). For the bulk of show/query/q assertion tests the
+    in-process path is behavior-equivalent and ~100× faster.
+    """
+    return call_atlas
 
 
 @pytest.fixture(scope="session")

@@ -104,7 +104,20 @@ mutate-setup:
     fi
 
 mutate-init: mutate-setup
-    cd "{{mutate-worktree}}" && .venv/bin/cosmic-ray init cosmic-ray.toml cr-session.sqlite
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Pre-build the fixture blueprint once. The Lean output is constant
+    # across mutations of scripts/atlas.py, so every mutant run can
+    # reuse this. ~45s up-front, saves ~45s × n_mutants downstream.
+    cd "{{mutate-worktree}}"
+    if [ ! -d ".mutate-fixture/graph.kuzu" ]; then
+        echo "[mutate-init] pre-building fixture blueprint at .mutate-fixture/"
+        ATLAS_BLUEPRINT_DIR="$PWD/.mutate-fixture" \
+          bin/atlas dump --target=Mereology
+    else
+        echo "[mutate-init] reusing existing .mutate-fixture/ blueprint"
+    fi
+    .venv/bin/cosmic-ray init cosmic-ray.toml cr-session.sqlite
 
 mutate: mutate-setup
     cd "{{mutate-worktree}}" && .venv/bin/cosmic-ray exec cosmic-ray.toml cr-session.sqlite

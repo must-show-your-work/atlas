@@ -36,7 +36,25 @@ def atlas_blueprint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     Equivalent to RSpec's `before(:all)` + `after(:all)` — every test in
     the session shares one kuzu DB. tmpdir cleanup happens automatically
     when pytest tears down the session.
+
+    Mutation-testing fast path: if `ATLAS_FIXTURE_BLUEPRINT` points at
+    an existing kuzu DB, reuse it and skip the dump entirely. Mutations
+    of `scripts/atlas.py` don't change the Lean output, so the same
+    pre-built blueprint serves every mutant pytest run — turns a
+    ~45s-per-mutant rebuild into a near-zero fixture cost.
     """
+    fixed = os.environ.get("ATLAS_FIXTURE_BLUEPRINT")
+    if fixed:
+        bp = Path(fixed)
+        db_path = bp / "graph.kuzu"
+        if db_path.exists():
+            return bp
+        pytest.fail(
+            f"ATLAS_FIXTURE_BLUEPRINT={fixed} but no kuzu DB at {db_path}. "
+            f"Pre-build with `atlas dump --target Mereology` and point the "
+            f"env var at the blueprint dir before invoking pytest.",
+            pytrace=False,
+        )
     bp = tmp_path_factory.mktemp("atlas_blueprint")
     env = {**os.environ, "ATLAS_BLUEPRINT_DIR": str(bp)}
     proc = subprocess.run(

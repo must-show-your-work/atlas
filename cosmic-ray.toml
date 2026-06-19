@@ -21,7 +21,15 @@
 module-path = "scripts/atlas.py"
 timeout = 60.0
 excluded-modules = []
-test-command = ".venv/bin/python -m pytest tests/ -q --tb=no"
+# Pre-built fixture blueprint is at `.mutate-fixture/` (provisioned by
+# `just mutate-init` via a one-shot `atlas dump --target Mereology`).
+# Pointing `ATLAS_FIXTURE_BLUEPRINT` at it makes every mutant's pytest
+# run skip the ~45s dump rebuild. Mutations only touch
+# `scripts/atlas.py`, never the Lean dumpers, so the same blueprint
+# stays valid for the whole sweep. -x stops the suite at the first
+# kill so per-mutant wall-clock is dominated by fixture import + the
+# offending test.
+test-command = "ATLAS_FIXTURE_BLUEPRINT=$PWD/.mutate-fixture .venv/bin/python -m pytest tests/ -x -q --tb=no"
 
 [cosmic-ray.distributor]
 name = "local"

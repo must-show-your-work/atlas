@@ -62,6 +62,25 @@ scoped syntax (name := atlasResultTac)
 def elabAtlasResultStub : Lean.Elab.Tactic.Tactic := fun _ =>
   throwError "atlas `result`: only valid directly inside an `atlas … claims := by …` block"
 
+-- Tell Lean's `linter.unreachableTactic` to NOT recurse into the
+-- bodies of our atlas decl commands. Phase 3's `result` tactic is a
+-- macro-rewrite artifact: it parses as a tactic (so it can sit inside
+-- `claims := by`), but never directly executes — `elabAtlasDecl`
+-- rewrites it into a synthetic `have` before elaboration. Adding the
+-- outer atlas command kinds to the ignore set is cleaner than trying
+-- to attach a matching TacticInfo to each rewritten `result`: it
+-- short-circuits the linter's walk at the command boundary, the same
+-- way `notation` / `mixfix` / `Term.binderTactic` are already on
+-- Lean's built-in ignore list for the same reason.
+--
+-- Mathlib's `linter.unusedTactic` has its own ignore list — see
+-- `Atlas/Compat/Mathlib.lean` for the parallel registration.
+builtin_initialize
+  _root_.Lean.Linter.Extra.UnreachableTactic.addIgnoreTacticKind `Atlas.atlasDecl
+  _root_.Lean.Linter.Extra.UnreachableTactic.addIgnoreTacticKind `Atlas.atlasAxiomDecl
+  _root_.Lean.Linter.Extra.UnreachableTactic.addIgnoreTacticKind `Atlas.atlasWhereDecl
+  _root_.Lean.Linter.Extra.UnreachableTactic.addIgnoreTacticKind `Atlas.atlasInductiveDecl
+
 /-! ## Phase 2/3 unified decl syntax -/
 
 scoped syntax (name := atlasDecl)

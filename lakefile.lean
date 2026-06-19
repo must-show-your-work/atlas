@@ -25,6 +25,17 @@ lean_lib «AtlasTest» where
   srcDir := "."
   roots := #[`AtlasTest]
 
+-- Mathlib compatibility shim. Registers atlas's macro-rewritten
+-- tactic kinds (currently `Atlas.atlasResultTac`) with Mathlib's
+-- `linter.unusedTactic` ignore list, so Phase 3 `result` syntax
+-- doesn't trip warnings in consumers that import Mathlib.
+-- Opt-in: consumers `import Atlas.Compat.Mathlib` after `import Atlas`.
+-- Mathlib-free consumers don't need this — Lean-core's
+-- `linter.unreachableTactic` is handled in `Atlas/Decl.lean` directly.
+lean_lib «AtlasCompatMathlib» where
+  srcDir := "."
+  roots := #[`Atlas.Compat.Mathlib]
+
 -- Dev-only libs: fixture corpus + mereology demo. Gated behind
 -- `lake -Kenv=dev` so downstream consumers who `require atlas` don't
 -- see them in their import surface. To build/work on these locally:

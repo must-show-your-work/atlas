@@ -10,6 +10,8 @@ Delete or extend as the real migration progresses.
 import Mathlib.Tactic.Lemma
 import Atlas
 
+open Atlas
+
 namespace AtlasTest
 
 -- Coexistence: bare Mathlib `lemma` / Lean `axiom` parse correctly even
@@ -21,8 +23,9 @@ lemma bare_with_binder {n : Nat} : n = n := rfl
 lemma bare_dotted.qualified {n : Nat} (h : n = n) : n = n := h
 axiom bare_axiom : ∀ n : Nat, n + 0 = n
 
-atlas proposition 0.1 "Reflexivity of Equality on Nat"
-    : ∀ n : Nat, n = n := by intro _; rfl
+atlas proposition 0.1 :=
+  name "Reflexivity of Equality on Nat"
+  claims : ∀ n : Nat, n = n := by intro _; rfl
 
 -- Reference by elab term:
 example : ∀ n : Nat, n = n := proposition 0.1
@@ -31,8 +34,9 @@ example : ∀ n : Nat, n = n := proposition 0.1
 example : ∀ n : Nat, n = n := «Reflexivity of Equality on Nat»
 
 -- Binder pass-through — `{n : Nat}` and `(h : ...)` survive the macro.
-atlas lemma 0.2 "Equality is symmetric for Nat"
-    {a b : Nat} (h : a = b) : b = a := by rw [h]
+atlas lemma 0.2 :=
+  name "Equality is symmetric for Nat"
+  claims {a b : Nat} (h : a = b) : b = a := by rw [h]
 
 -- For `atlas lemma`/`atlas theorem`/`atlas axiom` refs, use either the
 -- uniform `ref <kind> <num>` form (recommended) or the French-quoted
@@ -43,17 +47,21 @@ example {x y : Nat} (heq : x = y) : y = x := ref lemma 0.2 heq
 example {x y : Nat} (heq : x = y) : y = x := «Equality is symmetric for Nat» heq
 
 -- Mixed positional + implicit binders, def kind.
-atlas definition 0.3 "Square of a Nat" (n : Nat) : Nat := n * n
+atlas definition 0.3 :=
+  name "Square of a Nat"
+  claims (n : Nat) : Nat := n * n
 
 #eval definition 0.3 7  -- expects 49
 
 -- Theory-style lemma: every atlas decl must carry a number. The 3-part
 -- `chapter.level.index` form is for theory lemmas without a book ref.
-atlas lemma 0.0.1 "Addition associativity (Nat)"
-    (a b c : Nat) : a + b + c = a + (b + c) := by ac_rfl
+atlas lemma 0.0.1 :=
+  name "Addition associativity (Nat)"
+  claims (a b c : Nat) : a + b + c = a + (b + c) := by ac_rfl
 
-atlas lemma 2.0.1 "Three-part-numbered theory lemma test"
-    (n : Nat) : n + 0 = n := by simp
+atlas lemma 2.0.1 :=
+  name "Three-part-numbered theory lemma test"
+  claims (n : Nat) : n + 0 = n := by simp
 
 example (n : Nat) : n + 0 = n := ref lemma 2.0.1 n
 example (a b c : Nat) : a + b + c = a + (b + c) := ref lemma 0.0.1 a b c
@@ -68,15 +76,19 @@ example (n : Nat) : n + 0 = n := «Three-part-numbered theory lemma test» n
 -- Deep-dot syntax via the custom Parser: bare serial-code IDs of any
 -- shape work, including the previously-blocked `<digit>.<letter>`
 -- boundaries that tripped Lean's standard tokenizer.
-atlas lemma 3.4 "depth-2 num.num" : True := trivial
-atlas lemma 3.0.5 "depth-3 num.num.num" : True := trivial
-atlas lemma 3.0.5.a "depth-4 with num.letter boundary — formerly blocked" : True := trivial
-atlas lemma 3.Theory.5 "ident-section, num end — formerly blocked" : True := trivial
-atlas lemma 3.Theory.5.a "5-part with internal num.letter — formerly blocked" : True := trivial
-atlas exercise 3.Review.3 "bare chapter.section.exNum" : True := trivial
-atlas exercise 3.Review.3.a "with bullet" : True := trivial
-atlas exercise 3.Review.3.a.i "Greenberg's full serial-code shape" : True := trivial
-atlas axiom B.4.i "Greenberg axiom B-4(i) — formerly required brackets" : True
+atlas lemma 3.4         := name "depth-2 num.num"                                   claims : True := trivial
+atlas lemma 3.0.5       := name "depth-3 num.num.num"                               claims : True := trivial
+atlas lemma 3.0.5.a     := name "depth-4 with num.letter boundary — formerly blocked" claims : True := trivial
+atlas lemma 3.Theory.5  := name "ident-section, num end — formerly blocked"         claims : True := trivial
+atlas lemma 3.Theory.5.a := name "5-part with internal num.letter — formerly blocked" claims : True := trivial
+atlas exercise 3.Review.3 := name "bare chapter.section.exNum"                       claims : True := trivial
+atlas exercise 3.Review.3.a := name "with bullet"                                    claims : True := trivial
+atlas exercise 3.Review.3.a.i := name "Greenberg's full serial-code shape"           claims : True := trivial
+atlas axiom B.4.i :=
+  name "Greenberg axiom B-4(i) — formerly required brackets"
+  claims : True
+  [/]
+#check @«Greenberg axiom B-4(i) — formerly required brackets»
 
 example : True := ref lemma 3.Theory.5
 example : True := ref lemma 3.Theory.5.a

@@ -177,6 +177,17 @@ private def buildBlockFromFields
   let mut nt?      : Option String := none
   let mut tagStrs  : Array String  := #[]
   let mut suppressed_ : Bool       := false
+  -- Top-level metadata is one-and-done: each field may appear at most
+  -- once per decl, and `page` / `pages` are mutually exclusive. (Repeat
+  -- markers at the proof-state level are fine — those land inside `by`.)
+  let mut sawPage     : Bool := false
+  let mut sawPages    : Bool := false
+  let mut sawName     : Bool := false
+  let mut sawAliases  : Bool := false
+  let mut sawPreface  : Bool := false
+  let mut sawNotes    : Bool := false
+  let mut sawTags     : Bool := false
+  let mut sawSuppress : Bool := false
   for fld in fields do
     match fld with
     | `(atlasCommentaryField| ref $_:ident $_:atlasNumLit)
@@ -189,13 +200,30 @@ private def buildBlockFromFields
         "atlas decl: `figure` field not yet supported on v2 decls; \
          use a separate `atlas commentary for` block"
     | `(atlasCommentaryField| page $p:num) =>
+      if sawPage then
+        throwErrorAt fld "atlas decl: `page` already set — one-and-done at the decl level"
+      if sawPages then
+        throwErrorAt fld "atlas decl: `page` conflicts with earlier `pages` — pick one"
+      sawPage := true
       pg? := some (toString p.getNat)
     | `(atlasCommentaryField| pages $a:num .. $b:num) =>
+      if sawPages then
+        throwErrorAt fld "atlas decl: `pages` already set — one-and-done at the decl level"
+      if sawPage then
+        throwErrorAt fld "atlas decl: `pages` conflicts with earlier `page` — pick one"
+      sawPages := true
       pg? := some (toString a.getNat)
       pgEnd? := some (toString b.getNat)
     | `(atlasCommentaryField| name $s:str) =>
+      if sawName then
+        throwErrorAt fld "atlas decl: `name` already set — one-and-done at the decl level"
+      sawName := true
       nm? := some s.getString
     | `(atlasCommentaryField| aliases [ $entries,* ]) =>
+      if sawAliases then
+        throwErrorAt fld
+          "atlas decl: `aliases` already set — combine all aliases into one list"
+      sawAliases := true
       for entry in entries.getElems do
         match entry with
         | `(aliasEntry| $k:ident $n:atlasNumLit) =>
@@ -207,13 +235,26 @@ private def buildBlockFromFields
           aliasNs := aliasNs.push i.getId
         | _ => throwErrorAt entry "atlas decl: malformed aliases entry"
     | `(atlasCommentaryField| preface $s:str) =>
+      if sawPreface then
+        throwErrorAt fld "atlas decl: `preface` already set — one-and-done at the decl level"
+      sawPreface := true
       pref? := some s.getString
     | `(atlasCommentaryField| notes $s:str) =>
+      if sawNotes then
+        throwErrorAt fld "atlas decl: `notes` already set — one-and-done at the decl level"
+      sawNotes := true
       nt? := some s.getString
     | `(atlasCommentaryField| tags [ $ts,* ]) =>
+      if sawTags then
+        throwErrorAt fld
+          "atlas decl: `tags` already set — combine all tags into one list"
+      sawTags := true
       for t in ts.getElems do
         tagStrs := tagStrs.push t.getString
     | `(atlasCommentaryField| suppress) =>
+      if sawSuppress then
+        throwErrorAt fld "atlas decl: `suppress` already set — one-and-done at the decl level"
+      sawSuppress := true
       suppressed_ := true
     | _ =>
       throwErrorAt fld "atlas decl: unrecognized metadata field"

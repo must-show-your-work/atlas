@@ -205,8 +205,10 @@ def elabAtlasCommentary : CommandElab := fun stx => do
           s!"atlas commentary for: cannot resolve `{rawName}` in the current environment. \
              Use the fully-qualified name (e.g. `Equiv.Perm`, not `Perm`)."
   let fields := stx[6].getArgs
-  -- Accumulate fields. Order-independent; later occurrences of the
-  -- same field overwrite earlier ones (per-field "last write wins").
+  -- Top-level metadata is one-and-done: each field may appear at most
+  -- once per commentary block, and `page` / `pages` are mutually
+  -- exclusive. `figure` is the exception — multiple figure blocks are
+  -- allowed and each becomes its own panel.
   let mut pg?      : Option String      := none
   let mut pgEnd?   : Option String      := none
   let mut nm?      : Option String      := none
@@ -217,6 +219,14 @@ def elabAtlasCommentary : CommandElab := fun stx => do
   let mut tagStrs  : Array String       := #[]
   let mut isSuppressed : Bool            := false
   let mut pendingFigs : Array Figure := #[]
+  let mut sawPage     : Bool := false
+  let mut sawPages    : Bool := false
+  let mut sawName     : Bool := false
+  let mut sawAliases  : Bool := false
+  let mut sawPreface  : Bool := false
+  let mut sawNotes    : Bool := false
+  let mut sawTags     : Bool := false
+  let mut sawSuppress : Bool := false
   for fld in fields do
     match fld with
     | `(atlasCommentaryField| ref $_:ident $_:atlasNumLit)
@@ -224,13 +234,30 @@ def elabAtlasCommentary : CommandElab := fun stx => do
       throwErrorAt fld
         "atlas commentary: `ref` / `via` fields are not allowed in v2 — the target is set by `for <ident>` in the command head"
     | `(atlasCommentaryField| page $p:num) =>
+      if sawPage then
+        throwErrorAt fld "atlas commentary: `page` already set — one-and-done at the block level"
+      if sawPages then
+        throwErrorAt fld "atlas commentary: `page` conflicts with earlier `pages` — pick one"
+      sawPage := true
       pg? := some (toString p.getNat)
     | `(atlasCommentaryField| pages $a:num .. $b:num) =>
+      if sawPages then
+        throwErrorAt fld "atlas commentary: `pages` already set — one-and-done at the block level"
+      if sawPage then
+        throwErrorAt fld "atlas commentary: `pages` conflicts with earlier `page` — pick one"
+      sawPages := true
       pg? := some (toString a.getNat)
       pgEnd? := some (toString b.getNat)
     | `(atlasCommentaryField| name $s:str) =>
+      if sawName then
+        throwErrorAt fld "atlas commentary: `name` already set — one-and-done at the block level"
+      sawName := true
       nm? := some s.getString
     | `(atlasCommentaryField| aliases [ $entries,* ]) =>
+      if sawAliases then
+        throwErrorAt fld
+          "atlas commentary: `aliases` already set — combine all aliases into one list"
+      sawAliases := true
       for entry in entries.getElems do
         match entry with
         | `(aliasEntry| $k:ident $n:atlasNumLit) =>
@@ -240,13 +267,26 @@ def elabAtlasCommentary : CommandElab := fun stx => do
           aliasNs := aliasNs.push i.getId
         | _ => throwErrorAt entry "atlas commentary: malformed aliases entry"
     | `(atlasCommentaryField| preface $s:str) =>
+      if sawPreface then
+        throwErrorAt fld "atlas commentary: `preface` already set — one-and-done at the block level"
+      sawPreface := true
       pref? := some s.getString
     | `(atlasCommentaryField| notes $s:str) =>
+      if sawNotes then
+        throwErrorAt fld "atlas commentary: `notes` already set — one-and-done at the block level"
+      sawNotes := true
       nt? := some s.getString
     | `(atlasCommentaryField| tags [ $ts,* ]) =>
+      if sawTags then
+        throwErrorAt fld
+          "atlas commentary: `tags` already set — combine all tags into one list"
+      sawTags := true
       for t in ts.getElems do
         tagStrs := tagStrs.push t.getString
     | `(atlasCommentaryField| suppress) =>
+      if sawSuppress then
+        throwErrorAt fld "atlas commentary: `suppress` already set — one-and-done at the block level"
+      sawSuppress := true
       isSuppressed := true
     | `(atlasCommentaryField| figure := by $fs:atlasFigureField*) =>
       let fig ← elabFigureFields fs.raw (some ("external", resolvedName.toString)) nm?

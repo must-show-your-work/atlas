@@ -20,18 +20,24 @@ to be readable as a book sketch.
 
 - `Mereology/Preamble.lean` — opaque `Ind : Type` + primitive `≼`.
 - `Mereology/Ch1.lean` — Ground Mereology: M1–M3 + proper part +
-  asymmetry + transitivity (proofs done).
+  asymmetry + transitivity.
 - `Mereology/Ch2.lean` — Overlap, Disjoint, Weak Supplementation,
   Extensionality of proper parts.
 - `Mereology/Ch3.lean` — Unrestricted Fusion + uniqueness + binary
   sum + complete-lattice theorem.
 - `Mereology/Ch4.lean` — Atom, Atomism, atomic-GEM-as-powerset.
+- `Mereology/Ch5.lean` — Downstream consequences + atlas v2 CLI test
+  fixtures. Exercises every kind, every metadata field, every
+  inline marker, and the full sorry-mode palette.
 
 ## Proof completeness
 
-Chapter 1 proofs are fully discharged. Chapters 2–4 have `sorry`'d
-proofs as initial scaffolding — each carries `idea` / `intuition` /
-`cf` markers sketching the intended proof, ready to be filled in.
+Ch1 proofs are fully discharged. Ch2–4 close most proofs; three
+non-trivial ones (2.5 Extensionality, 3.2 Uniqueness of fusion, 4.3
+reverse direction) stay as partial-with-real-tactic-work-then-`sorry`
+because they need Strong Supplementation or similar axioms beyond
+the current set. Ch5 deliberately includes every sorry mode (full,
+partial, marker-only, pure) as test fixtures.
 
 ## What this demos
 
@@ -51,3 +57,4 @@ import Mereology.Ch1
 import Mereology.Ch2
 import Mereology.Ch3
 import Mereology.Ch4
+import Mereology.Ch5

@@ -57,6 +57,15 @@ atlas theorem 3.2 :=
       (∀ y : Ind, O(y, σ₂) ↔ ∃ w : Ind, φ w ∧ O(y, w)) →
       σ₁ = σ₂ := by
     idea "σ₁ and σ₂ overlap the same things; combine with extensionality of proper parts (2.5) to conclude σ₁ = σ₂."
+    intro h₁ h₂
+    -- Real partial: derive that σ₁ and σ₂ overlap exactly the same things.
+    have same_overlap : ∀ y : Ind, O(y, σ₁) ↔ O(y, σ₂) := by
+      intro y
+      rw [h₁ y, h₂ y]
+    -- Closing this to σ₁ = σ₂ requires extensionality of overlap, which
+    -- in turn requires 2.5 (currently a partial). Left as fixme until
+    -- the SSP machinery from 2.5 is fully closed.
+    fixme "depends on closing 2.5 — extensionality-via-overlap follows from extensionality-of-proper-parts"
     sorry
   [/]
 
@@ -72,7 +81,17 @@ atlas corollary 3.3 :=
   claims (x y : Ind) :
       ∃ z : Ind, ∀ w : Ind, O(w, z) ↔ O(w, x) ∨ O(w, y) := by
     idea "instantiate 3.1 with φ := (· = x ∨ · = y); the resulting σ is x ⊔ y."
-    sorry
+    obtain ⟨σ, hσ⟩ := ref axiom 3.1 (fun w => w = x ∨ w = y) ⟨x, Or.inl rfl⟩
+    refine ⟨σ, fun w => ?_⟩
+    rw [hσ w]
+    constructor
+    · rintro ⟨v, vh, hov⟩
+      rcases vh with rfl | rfl
+      · exact Or.inl hov
+      · exact Or.inr hov
+    · rintro (hox | hoy)
+      · exact ⟨x, Or.inl rfl, hox⟩
+      · exact ⟨y, Or.inr rfl, hoy⟩
   [/]
 
 
@@ -93,8 +112,8 @@ atlas theorem 3.4 :=
       ∃ σ : Ind, ∀ y : Ind, O(y, σ) ↔ ∃ w : Ind, S w ∧ O(y, w) := by
     motivation "the chapter's payoff: parthood is more than a partial order — it's the order of a (nearly) Boolean algebra."
     cf "Stone duality: atomic complete Boolean algebras are exactly powersets. GEM minus bottom is the same picture (4.3)."
-    idea "take φ := (· ∈ S) in 3.1."
-    sorry
+    idea "take φ := S in 3.1."
+    exact ref axiom 3.1 S
   [/]
 
 end Mereology.Ch3

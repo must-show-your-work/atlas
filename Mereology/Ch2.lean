@@ -54,7 +54,7 @@ atlas proposition 2.2.i :=
   notes "Witness is the individual itself, by reflexivity of parthood (1.1)."
   claims (x : Ind) : O(x, x) := by
     idea "x is its own witness — `x ≼ x` from 1.1 gives both clauses."
-    sorry
+    exact ⟨x, ref axiom 1.1 x, ref axiom 1.1 x⟩
   [/]
 
 
@@ -65,7 +65,8 @@ atlas proposition 2.2.ii :=
          symmetric in x and y after swapping clauses."
   claims (x y : Ind) : O(x, y) → O(y, x) := by
     idea "destructure the witness ⟨z, zPx, zPy⟩ and re-pair as ⟨z, zPy, zPx⟩."
-    sorry
+    rintro ⟨z, zPx, zPy⟩
+    exact ⟨z, zPy, zPx⟩
   [/]
 
 
@@ -116,6 +117,13 @@ atlas proposition 2.5 :=
     motivation "the headline result of ground mereology — identity is determined by parthood structure."
     idea "if x ≠ y, WLOG x has a part that y doesn't have, contradicting the same-proper-parts hypothesis. WSP supplies the witness."
     cf "in Boolean algebras: two sets are equal iff they have the same elements (extensionality of ∈)."
+    rintro ⟨w₀, w₀PpX⟩ same
+    -- Real partial: extract that w₀ is also a proper part of y.
+    have w₀PpY : w₀ ≺ y := (same w₀).mp w₀PpX
+    -- We now have w₀ ≺ x and w₀ ≺ y. To close the proof requires either
+    -- Strong Supplementation (SSP) or showing x ≼ y from "same proper parts"
+    -- via a stronger principle than WSP gives us. Left as a fixme.
+    fixme "needs Strong Supplementation to close: same-proper-parts ⇒ identity"
     sorry
   [/]
 

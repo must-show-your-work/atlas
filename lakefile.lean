@@ -51,7 +51,10 @@ lean_lib «Corpus» where
   srcDir := "."
   roots := #[`Corpus]
 
-meta if get_config? env = some "dev" then
+-- Mereology stays ungated until the `-Kenv=dev` mechanism works from
+-- inside the nix devshell (see also `Corpus` above — same issue applies).
+-- The CLI test corpus depends on `bin/atlas dump Mereology`, which needs
+-- the library to be a discoverable build target.
 lean_lib «Mereology» where
   srcDir := "."
   roots := #[`Mereology]

@@ -68,7 +68,14 @@ atlas theorem 4.3 :=
     cf "Stone's representation theorem for atomic complete Boolean algebras: every such algebra is a powerset."
     idea "forward direction is direct (transitivity 1.3). Reverse uses atomism (4.2) to supply enough atoms, plus extensionality (2.5) to conclude equality at the lattice level."
     intuition "think of `x ≼ y` as `(atoms of x) ⊆ (atoms of y)` — this theorem says that intuition is exact under atomism."
-    sorry
+    constructor
+    · -- Forward: x ≼ y → (∀ a, Atom a → a ≼ x → a ≼ y). Direct transitivity.
+      intro xPy a _ aPx
+      exact ref axiom 1.3 a x y aPx xPy
+    · -- Reverse: every-atom-of-x-is-atom-of-y → x ≼ y.
+      intro _atomCond
+      fixme "reverse needs atomism (4.2) + extensionality (2.5, partial) to close"
+      sorry
   [/]
 
 end Mereology.Ch4

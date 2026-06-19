@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+    branches: [main, v2]
+  # Mutation sweep nightly + on-demand.
+  schedule:
+    - cron: '0 7 * * *'   # 07:00 UTC daily
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  # Mathlib's `lake exe cache get` honors XDG_CACHE_HOME. Park it inside
+  # the runner workspace so actions/cache can persist it between runs.
+  XDG_CACHE_HOME: ${{ github.workspace }}/.cache
+
+jobs:
+  unit-tests:
+    name: Unit tests (fast)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v14
+        with:
+          extra-conf: |
+            experimental-features = nix-command flakes
+            extra-substituters = https://cache.garnix.io
+            extra-trusted-public-keys = cache.garnix.io:CTFPyKSLcx5RMJKfLo5EEPUObbA78b0YQ2DTCJXqr9g=
+
+      - name: Cache lake build + Mathlib oleans
+        uses: actions/cache@v4
+        with:
+          path: |
+            .lake
+            ${{ env.XDG_CACHE_HOME }}/mathlib
+          key: lake-${{ runner.os }}-${{ hashFiles('lake-manifest.json', 'lakefile.lean') }}
+          restore-keys: |
+            lake-${{ runner.os }}-
+
+      - name: Cache atlas .venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Lake build (Mereology target)
+        run: |
+          nix develop -c bash -c '
+            lake exe cache get || true
+            lake build Mereology
+          '
+
+      - name: Provision atlas CLI venv
+        run: nix develop -c bash -c './bin/atlas version'
+
+      - name: Provision Mereology fixture blueprint
+        run: |
+          nix develop -c bash -c '
+            ATLAS_BLUEPRINT_DIR=$PWD/.ci-fixture \
+              ./bin/atlas dump --target=Mereology
+          '
+
+      - name: Run fast pytest suite
+        run: |
+          nix develop -c bash -c '
+            ATLAS_FIXTURE_BLUEPRINT=$PWD/.ci-fixture \
+              .venv/bin/python -m pytest tests/ -m "not slow" -v
+          '
+
+      - name: Run slow pytest suite (real `atlas dump` end-to-end)
+        run: |
+          nix develop -c bash -c '
+            .venv/bin/python -m pytest tests/ -m slow -v
+          '
+
+  mutation-tests:
+    name: Mutation testing (cosmic-ray)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Only on schedule or manual dispatch — too slow for per-PR.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: unit-tests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v14
+        with:
+          extra-conf: |
+            experimental-features = nix-command flakes
+            extra-substituters = https://cache.garnix.io
+            extra-trusted-public-keys = cache.garnix.io:CTFPyKSLcx5RMJKfLo5EEPUObbA78b0YQ2DTCJXqr9g=
+
+      - name: Cache lake build + Mathlib oleans
+        uses: actions/cache@v4
+        with:
+          path: |
+            .lake
+            ${{ env.XDG_CACHE_HOME }}/mathlib
+          key: lake-${{ runner.os }}-${{ hashFiles('lake-manifest.json', 'lakefile.lean') }}
+          restore-keys: |
+            lake-${{ runner.os }}-
+
+      - name: Cache atlas .venv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Lake build
+        run: |
+          nix develop -c bash -c '
+            lake exe cache get || true
+            lake build Mereology
+          '
+
+      - name: Provision atlas CLI venv
+        run: nix develop -c bash -c './bin/atlas version'
+
+      - name: Provision mutation fixture
+        run: |
+          nix develop -c bash -c '
+            ATLAS_BLUEPRINT_DIR=$PWD/.mutate-fixture \
+              ./bin/atlas dump --target=Mereology
+          '
+
+      - name: Enumerate mutations
+        run: |
+          nix develop -c bash -c '
+            .venv/bin/cosmic-ray init cosmic-ray.toml cr-session.sqlite
+            n=$(.venv/bin/cosmic-ray dump cr-session.sqlite | grep -c "job_id")
+            echo "Enumerated $n mutations"
+          '
+
+      - name: Execute mutation sweep
+        run: |
+          nix develop -c bash -c '
+            .venv/bin/cosmic-ray exec cosmic-ray.toml cr-session.sqlite
+          '
+
+      - name: Report kill rate
+        id: rate
+        run: |
+          nix develop -c bash -c '
+            rate=$(.venv/bin/cr-rate cr-session.sqlite)
+            echo "Kill rate: $rate%"
+            echo "rate=$rate" >> $GITHUB_OUTPUT
+          '
+
+      - name: Upload session DB as artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cosmic-ray-session-${{ github.run_id }}
+          path: cr-session.sqlite
+          retention-days: 30
+
+      - name: Enforce kill-rate threshold
+        run: |
+          nix develop -c bash -c '
+            rate=$(.venv/bin/cr-rate cr-session.sqlite)
+            # Threshold: 99% (allows a handful of equivalent mutants).
+            python3 -c "import sys; r = float(\"$rate\"); sys.exit(0 if r >= 99.0 else 1)"
+          '

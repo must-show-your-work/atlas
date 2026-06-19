@@ -98,6 +98,25 @@ def expandAtlasDef
   | none =>
     `(@[atlas $kindLit $numLit $title] def $ident $binders* : $ty := $body)
 
+/-- `@[atlas k n t] abbrev <title> <binders> : T := body` — reducible
+    alias (#150). Shape mirrors `expandAtlasDef`; the only difference
+    is the emitted Lean decl is `abbrev`, which is shorthand for
+    `@[reducible] @[inline] def`. -/
+def expandAtlasAbbrev
+    (kind : String) (numStr : String)
+    (title : TSyntax `str) (binders : BracketedBinders)
+    (doc? : DocComment?) (ty body : Term)
+    : MacroM (TSyntax `command) := do
+  let kindLit := Syntax.mkStrLit kind
+  let numLit  := Syntax.mkStrLit numStr
+  let ident   := mkIdentFrom title.raw (Name.mkSimple title.getString)
+  match doc? with
+  | some doc =>
+    `($doc:docComment
+      @[atlas $kindLit $numLit $title] abbrev $ident $binders* : $ty := $body)
+  | none =>
+    `(@[atlas $kindLit $numLit $title] abbrev $ident $binders* : $ty := $body)
+
 /-- `@[atlas k n t] instance <title> <binders> : T := body` — named
     instance, term body. For `where`-form bodies see
     `expandAtlasInstanceWhere`. -/

@@ -295,6 +295,19 @@ atlas structure 2.0.8.ext :=
 #check @«v2 class smoke test (FooExt)»
 #check @«v2 structure smoke test (BazExt)»
 
+-- #150: `atlas abbrev` — emits a reducible alias.
+atlas abbrev 2.0.11 :=
+  name "NatAlias"
+  preface "Trivial abbrev — exercises the v2 atlas abbrev kind."
+  claims : Type := Nat
+  [/]
+
+-- The abbrev is reducible, so NatAlias and Nat are definitionally
+-- equal — `(0 : NatAlias)` typechecks because NatAlias unfolds to Nat.
+example : NatAlias := 0
+example : NatAlias = Nat := rfl
+#check @NatAlias
+
 -- All three are accessible by atlas-num via `ref` AND by French-quote.
 #check @«v2 class smoke test (Foo)»
 #check @«v2 structure smoke test (Baz)»

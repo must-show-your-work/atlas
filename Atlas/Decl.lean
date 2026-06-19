@@ -164,6 +164,7 @@ scoped syntax (name := atlasInductiveDecl)
 
 private def isDefKindV2      (kind : String) : Bool := kind == "definition"
 private def isInstanceKindV2 (kind : String) : Bool := kind == "instance"
+private def isAbbrevKindV2   (kind : String) : Bool := kind == "abbrev"
 
 private def buildBlockFromFields
     (kind num : String) (fields : Array Syntax) : CommandElabM CommentaryBlock := do
@@ -575,7 +576,7 @@ private def elabPhase2
   let titleStr := block.displayName?.getD ""
   let titleStx : TSyntax `str := Syntax.mkStrLit titleStr
   let bodyWrapped : Term ←
-    if isDefKindV2 kind ∨ isInstanceKindV2 kind then pure body
+    if isDefKindV2 kind ∨ isInstanceKindV2 kind ∨ isAbbrevKindV2 kind then pure body
     else liftMacroM <| do
       let kindLit := Syntax.mkStrLit kind
       let numLit  := Syntax.mkStrLit numStr
@@ -588,6 +589,8 @@ private def elabPhase2
       expandAtlasDef kind numStr titleStx binders doc? ty body
     else if isInstanceKindV2 kind then
       expandAtlasInstance kind numStr titleStx binders doc? ty body
+    else if isAbbrevKindV2 kind then
+      expandAtlasAbbrev kind numStr titleStx binders doc? ty body
     else
       expandAtlasTheorem kind numStr titleStx binders doc? ty bodyWrapped
   elabCommand cmd

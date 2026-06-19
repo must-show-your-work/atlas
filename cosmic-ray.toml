@@ -1,0 +1,21 @@
+# cosmic-ray config — mutation testing for the atlas CLI.
+#
+# Workflow:
+#   just mutate-init    # build the session DB (enumerates mutations)
+#   just mutate         # run mutations against the test suite
+#   just mutate-report  # print the kill-rate report
+#
+# The test corpus is `tests/`; the session-scoped fixture rebuilds the
+# kuzu DB once at suite-start (~3s overhead per cosmic-ray subprocess).
+# Total mutation runtime scales as `n_mutations × wall_time_per_pytest_run`
+# so don't expect this to be a per-commit check — it's a periodic /
+# pre-release sweep.
+
+[cosmic-ray]
+module-path = "scripts/atlas.py"
+timeout = 60.0
+excluded-modules = []
+test-command = ".venv/bin/python -m pytest tests/ -q --tb=no"
+
+[cosmic-ray.distributor]
+name = "local"

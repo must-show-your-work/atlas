@@ -11,3 +11,9 @@ blueprint/
 
 # atlas CLI sidecar — auto-generated dump scaffolding
 .atlas/
+
+# pytest / cosmic-ray transient state
+.pytest_cache/
+cr-session.sqlite
+cr-session.sqlite.lock
+cr-report.html

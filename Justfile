@@ -62,3 +62,30 @@ toc-view port="8765":
 #   `just q sorry_blocked`— print the query's legend, then run it
 q name="":
     @./scripts/q.sh "{{name}}"
+
+# ---------------------------------------------------------------------
+# CLI tests (Python).
+# ---------------------------------------------------------------------
+
+# Run the pytest suite against the atlas CLI (uses a session-scoped
+# Mereology fixture; ~10s for a clean run).
+pytest:
+    .venv/bin/python -m pytest tests/ -v
+
+# Cosmic-ray mutation testing. SLOW — runs the full pytest suite once
+# per mutation. Use as a periodic / pre-release sweep, not per-commit.
+#   `just mutate-init`   — enumerate mutations into the session DB
+#   `just mutate`        — execute the suite per mutation (interruptible;
+#                          resumable by re-running)
+#   `just mutate-report` — kill-rate report against the session DB
+mutate-init:
+    .venv/bin/cosmic-ray init cosmic-ray.toml cr-session.sqlite
+
+mutate:
+    .venv/bin/cosmic-ray exec cosmic-ray.toml cr-session.sqlite
+
+mutate-report:
+    .venv/bin/cosmic-ray dump cr-session.sqlite | .venv/bin/cr-report
+
+mutate-rate:
+    .venv/bin/cosmic-ray dump cr-session.sqlite | .venv/bin/cr-rate

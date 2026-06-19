@@ -1,2 +1,9 @@
 kuzu
 flask
+# Test deps. Required for `pytest tests/` and `cosmic-ray exec`.
+# Kept in the main requirements file (rather than a `dev-requirements.txt`)
+# because the CLI's auto-bootstrap venv is the only venv we use; splitting
+# would mean a second bootstrap path. Cost is one extra `pip install`
+# during the first-run venv setup.
+pytest
+cosmic-ray

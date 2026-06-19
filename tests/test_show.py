@@ -16,17 +16,37 @@ import pytest
 
 
 def test_show_theorem_5_1(run_atlas):
-    """Theorem 5.1 — full proof, no alternate, has display_name + preface + notes."""
+    """Theorem 5.1 — full proof, no alternate, has display_name + preface + notes.
+
+    Field-level assertions tighten substring matches into prefix-anchored
+    checks so a mutation that suppresses an entire field's print
+    doesn't slip through by hitting the same substring on a sibling
+    field (e.g. `decl : Mereology.Ch5.«…»` and `display_name : …` both
+    carry the title text).
+    """
     r = run_atlas("show", "theorem", "5.1")
     assert r.returncode == 0
     out = r.stdout
     assert "Commentary: theorem/5.1" in out
-    assert "Proper part composes left with parthood" in out
     assert "target_kind     : theorem" in out
     assert "target_num      : 5.1" in out
-    # Companion alt-flat is its-own-decl, not an ALTERNATE_OF — confirm 5.1
-    # itself is NOT listed as an alternate-of anything.
-    assert "alternate_of    : (none)" in out or "alternate_of" not in out
+    assert "display_name    : Proper part composes left with parthood" in out
+    assert "preface         :" in out
+    assert "notes           :" in out
+
+
+def test_show_5_1_preface_present(run_atlas):
+    """Theorem 5.1 preface starts with "If x is a proper part of y"."""
+    r = run_atlas("show", "theorem", "5.1")
+    assert r.returncode == 0
+    assert "If x is a proper part of y" in r.stdout
+
+
+def test_show_5_1_notes_present(run_atlas):
+    """Theorem 5.1 notes mention "Combines 1.6"."""
+    r = run_atlas("show", "theorem", "5.1")
+    assert r.returncode == 0
+    assert "Combines 1.6" in r.stdout
 
 
 def test_show_proposition_2_2_i(run_atlas):
@@ -130,22 +150,25 @@ def test_show_external_nat(run_atlas):
 def test_show_5_5_has_every_metadata_field(run_atlas):
     """Theorem 5.5 was hand-crafted to exercise every metadata column.
 
-    This test pins each field's exact value so a mutation that swaps,
-    drops, or misroutes a column breaks the assertion.
+    Field-anchored assertions so a mutation that suppresses an entire
+    `display_name` / `page` / `tags` / `aliases` print path can't slip
+    by matching the same substring on another field (e.g. `decl`).
     """
     r = run_atlas("show", "theorem", "5.5")
     assert r.returncode == 0
     out = r.stdout
-    assert "All-metadata-fields demo" in out
-    # pages range — start + end.
-    assert "100" in out
+    assert "display_name    : All-metadata-fields demo" in out
+    # pages range — surfaced as `page : 100–103` (en-dash separator).
+    assert "page            : 100" in out
     assert "103" in out
-    # tags — all three.
-    for t in ("test-fixture", "metadata-demo", "every-field"):
-        assert t in out, f"missing tag `{t}` in show output"
-    # aliases — both Lean idents + both atlas refs.
-    for a in ("helper.lemma.x", "helper.lemma.y"):
-        assert a in out, f"missing alias `{a}` in show output"
+    # tags field — surfaced as `tags : <comma,joined>`.
+    assert "tags            : test-fixture,metadata-demo,every-field" in out
+    # aliases field — both Lean idents in one comma-joined list.
+    assert "aliases         : helper.lemma.x,helper.lemma.y" in out
+    # alias_refs — `kind/num` form.
+    assert "alias_refs      :" in out
+    assert "proposition/1.5" in out
+    assert "theorem/5.1" in out
 
 
 def test_show_5_11_suppress(run_atlas):

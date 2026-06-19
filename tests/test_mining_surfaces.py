@@ -55,11 +55,51 @@ def test_show_emits_column_range(run_atlas):
     """`atlas show` surfaces the column range in the `file` line."""
     r = run_atlas("show", "Mereology.Ch5.«Conjectural pure-sorry»")
     assert r.returncode == 0
-    # New format: file:line:col-line:col
     out = r.stdout
-    assert "Mereology/Ch5.lean:" in out
-    # column slot present (anywhere after the first colon after `.lean:`).
-    assert ":0-" in out or ":1-" in out or ":2-" in out
+    # Field-prefixed form: `file : Mereology/Ch5.lean:262:0-268:5`
+    # (line_start:col_start-line_end:col_end).
+    assert "file           : Mereology/Ch5.lean:" in out
+    assert ":0-" in out  # col_start = 0 for top-level decls
+
+
+def test_show_decl_prints_head_symbol(run_atlas):
+    """Decl-form `atlas show` surfaces the head_symbol field."""
+    r = run_atlas("show", "Mereology.Ch5.«Conjectural pure-sorry»")
+    assert r.returncode == 0
+    assert "head_symbol    : Mereology.Ch2.Overlap" in r.stdout
+
+
+def test_show_decl_prints_arity(run_atlas):
+    """Decl-form `atlas show` surfaces the arity field."""
+    r = run_atlas("show", "Mereology.Ch5.«Conjectural pure-sorry»")
+    assert r.returncode == 0
+    # 5.10's type is `∀ x, Overlap x x` — arity 1.
+    assert "arity          : 1" in r.stdout
+
+
+def test_show_decl_prints_has_sorry(run_atlas):
+    """Decl-form `atlas show` surfaces has_sorry on a sorry'd theorem."""
+    r = run_atlas("show", "Mereology.Ch5.«Conjectural pure-sorry»")
+    assert r.returncode == 0
+    assert "has_sorry      : True" in r.stdout
+
+
+def test_show_decl_prints_is_proposition(run_atlas):
+    """Decl-form `atlas show` surfaces is_proposition for a Prop-typed
+    theorem."""
+    r = run_atlas("show", "Mereology.Ch5.«Conjectural pure-sorry»")
+    assert r.returncode == 0
+    assert "is_proposition : True" in r.stdout
+
+
+def test_show_decl_prints_axiom_count_and_deps(run_atlas):
+    """Decl-form `atlas show` surfaces axiom_count + axiom_deps."""
+    r = run_atlas("show", "Mereology.Ch5.«Conjectural pure-sorry»")
+    assert r.returncode == 0
+    out = r.stdout
+    assert "axiom_count    : 3" in out
+    assert "axiom_deps     :" in out
+    assert "sorryAx" in out
 
 
 # ---------------------------------------------------------------------------

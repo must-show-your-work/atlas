@@ -82,9 +82,42 @@ scoped syntax (name := atlasAxiomDecl)
     "claims" (ppSpace bracketedBinder)* ":" term
     ("[/]")?  : command
 
+/-- `where`-body variant for `class` / `structure` (#145). Body is
+    `[: T] where <structFields>` — same shape as Lean's class /
+    structure parser without the `extends` clause. Other kinds are
+    rejected.
+
+    NOTE: `extends` parses but trips a macro-quote position issue; see
+    follow-on task. Workaround: declare the class natively and attach
+    `atlas commentary for <name> := by …` separately.
+
+    NOTE: `instance` doesn't sit here because its `where` form uses
+    `structInstFields` (assignment-style) rather than `structFields`
+    (declaration-style). The `:= body` form via Phase 2 dispatch
+    covers most instances (use a structure literal `{ field := val }`
+    for fields-form). -/
+scoped syntax (name := atlasWhereDecl)
+  (docComment)? "atlas" rawIdent atlasNumLit ":="
+    (ppLine atlasCommentaryField)*
+    "claims" (ppSpace bracketedBinder)*
+      (":" term)?
+      " where " Lean.Parser.Command.structFields
+    ("[/]")?  : command
+
+/-- Inductive variant (#145). Body is `: T where (| ctor)*`. Kind must
+    be `inductive`. -/
+scoped syntax (name := atlasInductiveDecl)
+  (docComment)? "atlas" rawIdent atlasNumLit ":="
+    (ppLine atlasCommentaryField)*
+    "claims" (ppSpace bracketedBinder)*
+      (":" term)?
+      " where " (Lean.Parser.Command.ctor)*
+    ("[/]")?  : command
+
 /-! ## Metadata-field processing (shared by Phase 2 and Phase 3) -/
 
-private def isDefKindV2 (kind : String) : Bool := kind == "definition"
+private def isDefKindV2      (kind : String) : Bool := kind == "definition"
+private def isInstanceKindV2 (kind : String) : Bool := kind == "instance"
 
 private def buildBlockFromFields
     (kind num : String) (fields : Array Syntax) : CommandElabM CommentaryBlock := do
@@ -355,7 +388,7 @@ private def elabPhase2
   let titleStr := block.displayName?.getD ""
   let titleStx : TSyntax `str := Syntax.mkStrLit titleStr
   let bodyWrapped : Term ←
-    if isDefKindV2 kind then pure body
+    if isDefKindV2 kind ∨ isInstanceKindV2 kind then pure body
     else liftMacroM <| do
       let kindLit := Syntax.mkStrLit kind
       let numLit  := Syntax.mkStrLit numStr
@@ -366,6 +399,8 @@ private def elabPhase2
   let cmd ← liftMacroM <|
     if isDefKindV2 kind then
       expandAtlasDef kind numStr titleStx binders doc? ty body
+    else if isInstanceKindV2 kind then
+      expandAtlasInstance kind numStr titleStx binders doc? ty body
     else
       expandAtlasTheorem kind numStr titleStx binders doc? ty bodyWrapped
   elabCommand cmd
@@ -408,6 +443,91 @@ def elabAtlasDecl : CommandElab := fun stx => do
     elabPhase3 kind numStr doc? fields binders tacs
   else
     elabPhase2 kind numStr doc? fields binders tyGroup body
+
+/-! ## `where`-body elaboration: class / structure / instance (#144 / #145) -/
+
+@[command_elab atlasWhereDecl]
+def elabAtlasWhereDecl : CommandElab := fun stx => do
+  let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
+    let s := stx[0]
+    if s.getNumArgs == 0 then none else some ⟨s[0]⟩
+  let kind := stx[2].getId.toString
+  let numStr ← match atlasNumToString? stx[3] with
+    | some s => pure s
+    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
+  unless kind == "class" ∨ kind == "structure" do
+    throwErrorAt stx[2]
+      s!"atlas {kind}: the `where`-body form is reserved for \
+         `class` / `structure`; for `instance` use `:= body` form with \
+         a structure literal; theorem-flavored / `def` kinds use \
+         `:= body` form."
+  let fields  := stx[5].getArgs
+  let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
+    stx[7].getArgs.map fun s => ⟨s⟩
+  let tyNode      := stx[8]    -- optional (: term)
+  let whereFields : TSyntax ``Lean.Parser.Command.structFields := ⟨stx[10]⟩
+  let block ← buildBlockFromFields kind numStr fields
+  modifyEnv (atlasCommentaryExt.addEntry · block)
+  let titleStr := block.displayName?.getD numStr
+  let titleStx : TSyntax `str := Syntax.mkStrLit titleStr
+  let ident   : Ident := mkIdentFrom titleStx.raw (Name.mkSimple titleStr)
+  let kindLit := Syntax.mkStrLit kind
+  let numLit  := Syntax.mkStrLit numStr
+  let hasTy  := tyNode.getNumArgs ≠ 0
+  let tyStx  : Term := ⟨if hasTy then tyNode[1] else Syntax.missing⟩
+  let cmd ← liftMacroM <|
+    if kind == "class" then
+      if hasTy then
+        `(@[atlas $kindLit $numLit $titleStx]
+          class $ident:ident $binders:bracketedBinder* : $tyStx where $whereFields:structFields)
+      else
+        `(@[atlas $kindLit $numLit $titleStx]
+          class $ident:ident $binders:bracketedBinder* where $whereFields:structFields)
+    else  -- structure
+      if hasTy then
+        `(@[atlas $kindLit $numLit $titleStx]
+          structure $ident:ident $binders:bracketedBinder* : $tyStx where $whereFields:structFields)
+      else
+        `(@[atlas $kindLit $numLit $titleStx]
+          structure $ident:ident $binders:bracketedBinder* where $whereFields:structFields)
+  elabCommand cmd
+
+/-! ## Inductive elaboration (#145) -/
+
+@[command_elab atlasInductiveDecl]
+def elabAtlasInductiveDecl : CommandElab := fun stx => do
+  let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
+    let s := stx[0]
+    if s.getNumArgs == 0 then none else some ⟨s[0]⟩
+  let kind := stx[2].getId.toString
+  let numStr ← match atlasNumToString? stx[3] with
+    | some s => pure s
+    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
+  unless kind == "inductive" do
+    throwErrorAt stx[2]
+      s!"atlas {kind}: the `where … | ctor …` form is reserved for `inductive`"
+  let fields  := stx[5].getArgs
+  let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
+    stx[7].getArgs.map fun s => ⟨s⟩
+  let tyNode  := stx[8]
+  let ctors   : Array (TSyntax ``Lean.Parser.Command.ctor) :=
+    stx[10].getArgs.map fun s => ⟨s⟩
+  let block ← buildBlockFromFields kind numStr fields
+  modifyEnv (atlasCommentaryExt.addEntry · block)
+  let titleStr := block.displayName?.getD numStr
+  let titleStx : TSyntax `str := Syntax.mkStrLit titleStr
+  let ident   : Ident := mkIdentFrom titleStx.raw (Name.mkSimple titleStr)
+  let kindLit := Syntax.mkStrLit kind
+  let numLit  := Syntax.mkStrLit numStr
+  let cmd ← liftMacroM <|
+    if tyNode.getNumArgs == 0 then
+      `(@[atlas $kindLit $numLit $titleStx]
+        inductive $ident:ident $binders:bracketedBinder* where $[$ctors:ctor]*)
+    else
+      let tyStx : Term := ⟨tyNode[1]⟩
+      `(@[atlas $kindLit $numLit $titleStx]
+        inductive $ident:ident $binders:bracketedBinder* : $tyStx where $[$ctors:ctor]*)
+  elabCommand cmd
 
 /-! ## `atlas axiom` elaboration (#143)
 

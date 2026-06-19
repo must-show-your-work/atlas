@@ -224,4 +224,56 @@ example (n : Nat) : n + 0 = n := ref axiom 2.0.6 n
 example (n : Nat) : n + 0 = n := «v2 axiom smoke test» n
 #check @«v2 axiom smoke test»
 
+/-! ## v2 `where`-body decls: class / structure (#145) and instance (#144)
+
+Class / structure use the new `atlasWhereDecl` syntax with
+`(binders)* (: T)? where <structFields>` body. `extends` is deferred
+to a follow-on (#146).
+
+Instance uses the existing Phase 2 `:= body` form with `instance`
+kind, dispatching to `expandAtlasInstance`. For instance fields,
+write the body as a structure literal `{ field := val }`.
+-/
+
+atlas class 2.0.7 :=
+  name "v2 class smoke test (Foo)"
+  preface "Trivial class with one field."
+  claims (α : Type) where
+    bar : α → α
+  [/]
+
+atlas structure 2.0.8 :=
+  name "v2 structure smoke test (Baz)"
+  claims (n : Nat) where
+    val : Nat
+    bound : val ≤ n
+  [/]
+
+atlas instance 2.0.9 :=
+  name "v2 instance smoke test (Foo Nat)"
+  claims : «v2 class smoke test (Foo)» Nat := { bar := fun n => n + 1 }
+  [/]
+
+-- All three are accessible by atlas-num via `ref` AND by French-quote.
+#check @«v2 class smoke test (Foo)»
+#check @«v2 structure smoke test (Baz)»
+#check @«v2 instance smoke test (Foo Nat)»
+example : «v2 class smoke test (Foo)» Nat := ref instance 2.0.9
+example : Nat := («v2 instance smoke test (Foo Nat)»).bar 41
+
+/-! ## v2 `inductive` decl (#145) -/
+
+atlas inductive 2.0.10 :=
+  name "Tree"
+  preface "Simple binary-tree inductive — emitted name is `Tree`, so \
+           constructors below can refer to it as `Tree`."
+  claims (α : Type) : Type where
+    | leaf : Tree α
+    | node : α → Tree α → Tree α → Tree α
+  [/]
+
+#check @Tree
+example : Tree Nat := .leaf
+example : Tree Nat := .node 1 .leaf .leaf
+
 end AtlasTest

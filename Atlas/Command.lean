@@ -98,6 +98,24 @@ def expandAtlasDef
   | none =>
     `(@[atlas $kindLit $numLit $title] def $ident $binders* : $ty := $body)
 
+/-- `@[atlas k n t] instance <title> <binders> : T := body` — named
+    instance, term body. For `where`-form bodies see
+    `expandAtlasInstanceWhere`. -/
+def expandAtlasInstance
+    (kind : String) (numStr : String)
+    (title : TSyntax `str) (binders : BracketedBinders)
+    (doc? : DocComment?) (ty body : Term)
+    : MacroM (TSyntax `command) := do
+  let kindLit := Syntax.mkStrLit kind
+  let numLit  := Syntax.mkStrLit numStr
+  let ident   := mkIdentFrom title.raw (Name.mkSimple title.getString)
+  match doc? with
+  | some doc =>
+    `($doc:docComment
+      @[atlas $kindLit $numLit $title] instance $ident:ident $binders:bracketedBinder* : $ty := $body)
+  | none =>
+    `(@[atlas $kindLit $numLit $title] instance $ident:ident $binders:bracketedBinder* : $ty := $body)
+
 -- Every atlas decl carries a number — this is what lets us add the
 -- uniform term-position `atlas <kind> <num>` form below without parser
 -- ambiguity. (An un-numbered command form would compete with that term

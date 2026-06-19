@@ -63,21 +63,30 @@ def run(cmd: list[str], **kwargs) -> int:
 # ---- Subcommands -----------------------------------------------------------
 
 def cmd_dump(args: argparse.Namespace) -> int:
-    """Run the v2 commentary dump pipeline against the local lake project.
+    """Strip-mine a Lean target into the atlas graph.
 
-    Phase 1 (#135) MVP scope. Self-bootstraps the consumer-side
-    scaffolding: drops a tiny Lean script in `.atlas/Dump.lean`,
-    interprets it via `lake env lean --run` against the consumer's
-    build env, then loads the resulting `blueprint/commentary.json`
-    into kuzu via `scripts/ingest.py`.
+    Runs the full dump pipeline against `--target <Module>`:
 
-    The consumer's lakefile is NOT modified. The only sidecar artifact
-    is `<cwd>/.atlas/`, which is auto-added to `.gitignore` if a
-    `.gitignore` exists.
+      1. `lake build`                       — compile the target
+      2. `lake exe dumpdecls <target>`      — atlas-tagged decls,
+                                              inline markers, commentary
+      3. `lake exe dumpimports <target>`    — module table + imports
+      4. `lake exe dumptactics`             — per-decl tactic
+                                              occurrences + highlighted
+                                              source (unless --no-tactics)
+      5. `python scripts/ingest.py`         — load everything into kuzu
 
-    --target <module> selects the Lean root to import (e.g. `HighTide`,
-    `Geometry`, `MyProject`). Defaults to the `ATLAS_TARGET_MODULE`
-    environment variable.
+    Subprocesses inherit `ATLAS_TARGET_MODULE` and `ATLAS_BLUEPRINT_DIR`
+    so the Lean dumpers and the Python ingest agree on the target and
+    output paths.
+
+    --target <module> selects the Lean root (e.g. `HighTide`,
+    `Geometry`, `Mereology`). Defaults to `ATLAS_TARGET_MODULE`.
+
+    --no-tactics skips the SubVerso-driven `dumptactics` pass, which
+    re-elaborates each module from scratch and tends to OOM on
+    Mathlib-heavy targets. Useful for fast CI loops; production
+    sweeps should leave it on.
     """
     target = args.target or DEFAULT_TARGET
     if not target:
@@ -92,64 +101,57 @@ def cmd_dump(args: argparse.Namespace) -> int:
     bp = BLUEPRINT_DIR
     bp.mkdir(parents=True, exist_ok=True)
 
-    # 1. Build the consumer's lake project so Atlas + target are compiled.
-    rc = run(["lake", "build"], cwd=cwd)
-    if rc != 0:
-        print("[atlas dump] lake build failed", file=sys.stderr)
+    # Subprocess env: the Lean dumpers read these via `IO.getEnv`;
+    # Python ingest reads `ATLAS_BLUEPRINT_DIR` too.
+    sub_env = {
+        **os.environ,
+        "ATLAS_TARGET_MODULE": target,
+        "ATLAS_BLUEPRINT_DIR": str(bp),
+    }
+
+    def _run_sub(cmd: list[str], label: str) -> int:
+        print(f"[atlas] $ {' '.join(cmd)}", file=sys.stderr)
+        rc = subprocess.run(cmd, cwd=cwd, env=sub_env).returncode
+        if rc != 0:
+            print(f"[atlas dump] {label} failed (rc={rc})", file=sys.stderr)
         return rc
 
-    # 2. Generate the consumer-side dump scaffold in .atlas/. Three lines
-    # of Lean: import Atlas + the target, call Atlas.Dump.dumpCommentary.
-    sidecar = cwd / ".atlas"
-    sidecar.mkdir(exist_ok=True)
-    dump_lean = sidecar / "Dump.lean"
-    dump_lean.write_text(
-        "import Atlas\n"
-        f"import {target}\n"
-        "\n"
-        f"def main : IO Unit := Atlas.Dump.dumpCommentary `{target}\n"
-    )
-
-    # 3. Update .gitignore if present (unobtrusive: don't create one if it
-    # doesn't exist; only append if our entry isn't already there).
-    gi = cwd / ".gitignore"
-    if gi.exists():
-        existing = gi.read_text()
-        if ".atlas/" not in existing and ".atlas" not in existing.split():
-            with gi.open("a") as f:
-                f.write("\n# atlas CLI sidecar — auto-generated dump scaffolding\n.atlas/\n")
-            print("[atlas dump] appended .atlas/ to .gitignore", file=sys.stderr)
-
-    # 4. Run the dump via `lake env lean --run`. lake env sets up the
-    # LEAN_PATH from the consumer's build manifest; `lean --run`
-    # interprets the script (the body is tiny — the cost is the env
-    # setup, not the interpretation).
-    rc = run(
-        ["lake", "env", "lean", "--run", str(dump_lean)],
-        cwd=cwd,
-    )
+    # 1. Build the consumer's lake project so Atlas + target + Lean
+    # dumpers are compiled.
+    rc = _run_sub(["lake", "build"], "lake build")
     if rc != 0:
-        print(
-            f"[atlas dump] dump failed running against target `{target}`. "
-            "Verify the module name is correct and that the consumer's "
-            "library is built.",
-            file=sys.stderr,
-        )
         return rc
 
-    # 5. Ensure ingest finds placeholder decls/modules JSON files. The
-    # ingest script is designed for the full v1 pipeline; for the v2-only
-    # commentary path we write empty arrays so it doesn't bail.
-    for placeholder in ("decls.json", "modules.json"):
-        p = bp / placeholder
-        if not p.exists():
-            p.write_text("[]")
+    # 2. Atlas-tagged decls + inline markers + commentary blocks.
+    # `dumpdecls` writes `commentary.json` itself, subsuming the old
+    # `.atlas/Dump.lean` sidecar path.
+    rc = _run_sub(["lake", "exe", "dumpdecls", target], "dumpdecls")
+    if rc != 0:
+        return rc
 
-    # 6. Ingest. Script lives in atlas/scripts.
+    # 3. Module table + import edges.
+    rc = _run_sub(["lake", "exe", "dumpimports", target], "dumpimports")
+    if rc != 0:
+        return rc
+
+    # 4. Per-decl tactic occurrences + highlighted source HTML. Slow
+    # (SubVerso re-elaborates each module); gate via --no-tactics for
+    # fast iteration. With no positional arg, `dumptactics` uses
+    # `ATLAS_TARGET_MODULE`.
+    if not args.no_tactics:
+        rc = _run_sub(["lake", "exe", "dumptactics"], "dumptactics")
+        if rc != 0:
+            return rc
+    else:
+        # Placeholder so ingest doesn't bail on missing tactics.json.
+        tactics_json = bp / "tactics.json"
+        if not tactics_json.exists():
+            tactics_json.write_text("[]")
+
+    # 5. Ingest everything into kuzu.
     ingest_py = ATLAS_ROOT / "scripts" / "ingest.py"
-    rc = run([sys.executable, str(ingest_py)], cwd=cwd)
+    rc = _run_sub([sys.executable, str(ingest_py)], "ingest")
     if rc != 0:
-        print("[atlas dump] ingest failed", file=sys.stderr)
         return rc
 
     print(
@@ -653,6 +655,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="tag dump with this git SHA (default: git rev-parse HEAD)")
     p_dump.add_argument("--watch", action="store_true",
                         help="re-run on file change (not yet implemented)")
+    p_dump.add_argument("--no-tactics", action="store_true",
+                        help="skip `lake exe dumptactics` (SubVerso-driven, "
+                             "slow / OOM-prone on Mathlib-heavy targets)")
     p_dump.set_defaults(func=cmd_dump)
 
     # import

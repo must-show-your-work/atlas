@@ -9,17 +9,26 @@ Fixture set:
   - `atlas_blueprint` (session): tmpdir + `atlas dump --target=Mereology`
     once on entry. Yields the tmpdir Path. Cleanup is automatic via
     pytest's `tmp_path_factory`.
-  - `run_atlas` (session): function fixture returning a helper that
-    invokes `atlas <args>` with `ATLAS_BLUEPRINT_DIR` pointed at the
-    session blueprint. Returns the `subprocess.CompletedProcess`.
+  - `run_atlas` (session): subprocess invoker. `bin/atlas <args>` with
+    `ATLAS_BLUEPRINT_DIR` pointed at the session blueprint. Returns the
+    `subprocess.CompletedProcess`. Slower but end-to-end (covers
+    packaging, env handling, sys.exit). Use for integration smoke tests.
+  - `call_atlas` (session): in-process invoker. Imports `scripts.atlas`
+    and calls `main(argv)` directly with stdout/stderr captured.
+    ~100× faster — turns a 20s/mutant test run into ~200ms. Use for
+    bulk assertion suites and mutation testing.
 """
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import subprocess
+import sys
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +36,11 @@ import pytest
 ATLAS_ROOT = Path(__file__).resolve().parent.parent
 ATLAS_BIN = ATLAS_ROOT / "bin" / "atlas"
 TARGET_MODULE = "Mereology"
+
+# Make `scripts.atlas` importable for the in-process fixture.
+_SCRIPTS_DIR = str(ATLAS_ROOT / "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 
 @pytest.fixture(scope="session")
@@ -102,3 +116,45 @@ def run_atlas(atlas_blueprint: Path):
         )
 
     return _run
+
+
+@pytest.fixture(scope="session")
+def call_atlas(atlas_blueprint: Path):
+    """In-process invoker: `call_atlas("show", "theorem", "5.5")`.
+
+    Imports `scripts.atlas` once, then calls `main(argv)` per
+    invocation with stdout/stderr captured into string buffers.
+    Returns a `SimpleNamespace` mirroring `subprocess.CompletedProcess`
+    (`returncode`, `stdout`, `stderr`) so tests can use the same
+    assertion shape as `run_atlas`.
+
+    Cuts per-test overhead from ~1s (subprocess + Python + kuzu init)
+    to ~50ms (just the kuzu query) by reusing the imported module.
+    Mutations of `scripts/atlas.py` are visible because cosmic-ray
+    edits the file before pytest imports it; cosmic-ray's per-mutant
+    pytest process gets a fresh import.
+
+    Sets `ATLAS_BLUEPRINT_DIR` before each call so the in-process
+    `_blueprint_dir()` resolver picks up the session blueprint.
+    Subprocess callers see the same value via the env var.
+    """
+    import scripts.atlas as atlas_mod
+
+    os.environ["ATLAS_BLUEPRINT_DIR"] = str(atlas_blueprint)
+
+    def _call(*args: str):
+        argv = list(args)
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        rc: int = 0
+        try:
+            with redirect_stdout(buf_out), redirect_stderr(buf_err):
+                rc = atlas_mod.main(argv)
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        return SimpleNamespace(
+            returncode=rc,
+            stdout=buf_out.getvalue(),
+            stderr=buf_err.getvalue(),
+        )
+
+    return _call

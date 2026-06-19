@@ -44,6 +44,20 @@ BLUEPRINT_DIR = Path(os.environ.get(
 DEFAULT_TARGET = os.environ.get("ATLAS_TARGET_MODULE", "")
 
 
+def _blueprint_dir() -> Path:
+    """Resolve `BLUEPRINT_DIR` at call time so in-process callers can
+    flip the env var per invocation without re-importing this module.
+
+    Subprocess callers see the same value as the module-level
+    `BLUEPRINT_DIR` constant (resolved once at import time, which is
+    fine — each subprocess re-imports). In-process callers (test
+    fixtures, embedded uses) call this helper instead to pick up the
+    current `ATLAS_BLUEPRINT_DIR` value.
+    """
+    val = os.environ.get("ATLAS_BLUEPRINT_DIR")
+    return Path(val) if val else BLUEPRINT_DIR
+
+
 # ---- Helpers ---------------------------------------------------------------
 
 def stub(verb: str, args: argparse.Namespace) -> int:
@@ -200,12 +214,15 @@ def _open_db():
     Returns the (db, conn) pair. Caller doesn't have to close — kuzu
     handles cleanup on process exit."""
     import kuzu
-    db_path = BLUEPRINT_DIR / "graph.kuzu"
+    db_path = _blueprint_dir() / "graph.kuzu"
     if not db_path.exists():
         print(f"[atlas] no kuzu DB at {db_path}. "
               f"Run `atlas dump --target <Module>` first.", file=sys.stderr)
         sys.exit(1)
-    db = kuzu.Database(str(db_path))
+    # `read_only=True` lets multiple processes open the same DB
+    # concurrently (pytest-xdist + cosmic-ray parallel). All atlas
+    # CLI verbs except `dump` / `import` are read-only.
+    db = kuzu.Database(str(db_path), read_only=True)
     return db, kuzu.Connection(db)
 
 
@@ -383,7 +400,7 @@ def cmd_show(args: argparse.Namespace) -> int:
     """
     import kuzu  # local import: only needed for this verb
 
-    db_path = BLUEPRINT_DIR / "graph.kuzu"
+    db_path = _blueprint_dir() / "graph.kuzu"
     if not db_path.exists():
         print(
             f"[atlas show] no kuzu DB at {db_path}. "
@@ -416,7 +433,10 @@ def cmd_show(args: argparse.Namespace) -> int:
         )
         return 2
 
-    db = kuzu.Database(str(db_path))
+    # `read_only=True` lets multiple processes open the same DB
+    # concurrently (pytest-xdist + cosmic-ray parallel). All atlas
+    # CLI verbs except `dump` / `import` are read-only.
+    db = kuzu.Database(str(db_path), read_only=True)
     conn = kuzu.Connection(db)
 
     # Try Commentary node first.

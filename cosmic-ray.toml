@@ -29,7 +29,9 @@ excluded-modules = []
 # stays valid for the whole sweep. -x stops the suite at the first
 # kill so per-mutant wall-clock is dominated by fixture import + the
 # offending test.
-test-command = "ATLAS_FIXTURE_BLUEPRINT=$PWD/.mutate-fixture .venv/bin/python -m pytest tests/ -x -q --tb=no"
+# cosmic-ray invokes via subprocess (no shell), so wrap in `sh -c` to
+# get env-var interpolation + the PWD-relative blueprint path.
+test-command = "sh -c 'ATLAS_FIXTURE_BLUEPRINT=$PWD/.mutate-fixture .venv/bin/python -m pytest tests/ -x -q --tb=no'"
 
 [cosmic-ray.distributor]
 name = "local"

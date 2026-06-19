@@ -194,6 +194,8 @@ atlas exercise 2.0.5 :=
   name "v2 Phase 3 smoke test (parent)"
   claims := by
     result "First sub-claim" : True := trivial
+    alternate := by exact True.intro
+    alternate "another way" := by trivial
     result "Second sub-claim" : ∀ n : Nat, n + 0 = n := by intro n; simp
     have intermediate : True := trivial
     -- cross-result scope: this body references the prior `have` AND
@@ -213,6 +215,11 @@ example : True ∧ (∀ n : Nat, n + 0 = n) ∧ True := «v2 Phase 3 smoke test 
 example : True := ref exercise 2.0.5.a
 example : ∀ n : Nat, n + 0 = n := ref exercise 2.0.5.b
 example : True := ref exercise 2.0.5.d
+-- Phase 4 alternates — auto-numbered `<prev>.alt<N>`, separate atlas
+-- nodes pointing back at the canonical result via `alternateOf`.
+example : True := ref exercise 2.0.5.a.alt1
+example : True := ref exercise 2.0.5.a.alt2
+example : True := «another way»   -- named alternate by French-quote
 -- And by their French-quoted titles:
 example : True := «First sub-claim»
 example : ∀ n : Nat, n + 0 = n := «Second sub-claim»

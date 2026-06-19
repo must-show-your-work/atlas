@@ -277,7 +277,28 @@ def insert_commentary(
                 {"src": ext, "dst": use},
             )
             n_ref_edges += 1
-    return (n_nodes, n_edges + n_ref_edges)
+
+    # Third pass: ALTERNATE_OF edges (#139 Phase 4). Each block with an
+    # `alternate_of` field points back at the canonical result. Match
+    # by (target_kind, target_num) on both sides.
+    n_alt_edges = 0
+    for b in blocks:
+        alt_of = b.get("alternate_of")
+        if not alt_of:
+            continue
+        conn.execute(
+            """
+            MATCH (src:Commentary {target_kind: $sk, target_num: $sn}),
+                  (dst:Commentary {target_kind: $dk, target_num: $dn})
+            CREATE (src)-[:ALTERNATE_OF]->(dst)
+            """,
+            {
+                "sk": b["target_kind"], "sn": b["target_num"],
+                "dk": alt_of["kind"],   "dn": alt_of["num"],
+            },
+        )
+        n_alt_edges += 1
+    return (n_nodes, n_edges + n_ref_edges + n_alt_edges)
 
 
 def insert_tactics(conn: kuzu.Connection, tac_entries: list[dict]) -> tuple[int, int, int]:

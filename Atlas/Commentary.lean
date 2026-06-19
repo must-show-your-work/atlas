@@ -82,6 +82,11 @@ structure CommentaryBlock where
   -- aliasing its corresponding student exercise. Rendered as link chips
   -- in the viewer (separate visual treatment from `aliasList`).
   aliasRefs   : Array (String × String) := #[]
+  -- Set when this decl is an `alternate := by …` of another result
+  -- (Phase 4 / #139). The `(kind, num)` pair points at the canonical
+  -- result; the dumper emits an `alternate_of` edge so the viewer can
+  -- color-code alternates distinct from sub-results / aliases.
+  alternateOf?: Option (String × String) := none
   bookPreface?: Option String     -- book statement / intro, free-form prose
   authorNotes?: Option String     -- editorial decl-level notes
   tagList     : Array String      -- cross-cutting category tags

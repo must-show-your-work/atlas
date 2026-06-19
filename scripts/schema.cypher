@@ -74,3 +74,10 @@ CREATE REL TABLE COMMENTS_ON(FROM Commentary TO Decl);
 // property — the atlas dump walks the kernel for every tagged decl
 // and intersects referenced consts with the tagged set.
 CREATE REL TABLE REFERENCES(FROM Commentary TO Commentary);
+
+// v2 #139 (Phase 4 `alternate := by`): an alternate is a separate atlas
+// node pointing back at the canonical `result` it re-proves. Edge
+// direction matches semantics: alternate → canonical (alternate "is an
+// alternate of" canonical). Populated by ingest.py from the dump's
+// `alternate_of` field.
+CREATE REL TABLE ALTERNATE_OF(FROM Commentary TO Commentary);

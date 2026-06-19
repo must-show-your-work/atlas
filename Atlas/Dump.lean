@@ -106,6 +106,11 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
     let entries := cb.aliasRefs.toList.map fun (k, n) =>
       "{\"kind\":\"" ++ jsonEscape k ++ "\",\"num\":\"" ++ jsonEscape n ++ "\"}"
     "[" ++ String.intercalate "," entries ++ "]"
+  let alternateOfJson :=
+    match cb.alternateOf? with
+    | none        => "null"
+    | some (k, n) =>
+      "{\"kind\":\"" ++ jsonEscape k ++ "\",\"num\":\"" ++ jsonEscape n ++ "\"}"
   let tagsJson :=
     "[" ++ (cb.tagList.toList.map (fun t => s!"\"{jsonEscape t}\"")
             |> String.intercalate ",") ++ "]"
@@ -122,6 +127,7 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
     s!"\"name\":{optStr cb.displayName?}",
     s!"\"aliases\":{aliasesJson}",
     s!"\"alias_refs\":{aliasRefsJson}",
+    s!"\"alternate_of\":{alternateOfJson}",
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",
     s!"\"tags\":{tagsJson}",

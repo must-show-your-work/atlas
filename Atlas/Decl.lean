@@ -62,6 +62,23 @@ scoped syntax (name := atlasResultTac)
 def elabAtlasResultStub : Lean.Elab.Tactic.Tactic := fun _ =>
   throwError "atlas `result`: only valid directly inside an `atlas … claims := by …` block"
 
+/-- Phase 4 `alternate := by` syntax (#139). Sits inside a `claims :=
+    by` block, after a `result`. Reuses the immediately preceding
+    `result`'s type and binders, supplies a new proof body. Each
+    alternate emits as its own atlas decl with an `alternateOf`
+    edge pointing back to the canonical result.
+
+    Number / name are both optional; default auto-numbering is
+    `<prev result subNum>.alt<N>` where N is the per-result counter.
+    Title defaults to the alternate's subNum (same fallback shape as
+    `result`). -/
+scoped syntax (name := atlasAlternateTac)
+  "alternate" (ppSpace atlasNumLit)? (ppSpace str)? " := " term : tactic
+
+@[tactic atlasAlternateTac]
+def elabAtlasAlternateStub : Lean.Elab.Tactic.Tactic := fun _ =>
+  throwError "atlas `alternate`: only valid directly inside an `atlas … claims := by …` block, after a `result`"
+
 -- Tell Lean's `linter.unreachableTactic` to NOT recurse into the
 -- bodies of our atlas decl commands. Phase 3's `result` tactic is a
 -- macro-rewrite artifact: it parses as a tactic (so it can sit inside
@@ -224,6 +241,27 @@ private structure ResultMeta where
   origStx : Syntax
   deriving Inhabited
 
+/-- Phase 4 (#139) — `alternate := by …` metadata. Each alternate
+    sits inside a `claims := by` block, after a `result`. It reuses
+    the preceding result's type, supplies a new body, and emits as a
+    standalone theorem with an `alternateOf` edge back to the
+    canonical result.
+
+    `prevResultSubNum` records the canonical's subNum; `subNum` for
+    the alternate itself defaults to `<prev>.alt<N>` (per-result
+    counter `N`). `bodyIndex` is the position in `replacedTacs`
+    after which the alternate's prefix ends — alternates inline the
+    prefix of haves up to (not including) their own position. -/
+private structure AlternateMeta where
+  subNum            : String
+  name?             : Option String
+  ty                : Term            -- inherited from prev result
+  body              : Term            -- alternate's own body
+  prevResultSubNum  : String
+  bodyIndex         : Nat              -- where in replacedTacs this alt sits
+  origStx           : Syntax
+  deriving Inhabited
+
 /-- Try to extract a single trailing lowercase letter from an explicit
     atlas num, assuming it sits one segment below `parent`. Used to
     advance the auto-numbering counter past an explicit `1.2.B.d`. -/
@@ -248,19 +286,72 @@ private def tacticsOfSeq (tacs : Syntax) : Array Syntax := Id.run do
     else inner[0]
   return listNode.getArgs.filter fun s => !s.isAtom
 
-/-- Walk a tacticSeq's direct children, classify each as either a
-    `result` node or a pass-through. Returns the collected result
-    metadata, a transformed tactic list where each `result` has been
-    replaced by `have «subNum» : ty := wrappedBody`, and the index of
-    each result's have-tactic in that list. -/
+/-- Walk a tacticSeq's direct children, classify each as a `result`,
+    an `alternate`, or a pass-through. Returns:
+    - `metas` — one per `result`, in source order
+    - `alternates` — one per `alternate`, in source order
+    - `newTacs` — transformed tactic list (each `result` replaced by a
+      `have «subNum» : ty := wrappedBody`; alternates and other
+      tactics pass through unchanged though alternates are also
+      stripped from the parent's tactic block because they don't
+      contribute to the conjunction)
+    - `indices` — for each result, its position in `newTacs` -/
 private def processClaimsTactics
     (parentNum kind : String) (tacs : Array Syntax)
-    : CommandElabM (Array ResultMeta × Array (TSyntax `tactic) × Array Nat) := do
-  let mut metas    : Array ResultMeta := #[]
-  let mut newTacs  : Array (TSyntax `tactic) := #[]
-  let mut indices  : Array Nat := #[]
-  let mut counter  : Nat := 0
+    : CommandElabM
+        (Array ResultMeta × Array AlternateMeta × Array (TSyntax `tactic) × Array Nat) := do
+  let mut metas      : Array ResultMeta    := #[]
+  let mut alternates : Array AlternateMeta := #[]
+  let mut newTacs    : Array (TSyntax `tactic) := #[]
+  let mut indices    : Array Nat := #[]
+  let mut counter    : Nat := 0
+  -- per-result alternate counter, keyed by result subNum
+  let mut altCounter : Std.HashMap String Nat := {}
   for tac in tacs do
+    if tac.getKind == ``atlasAlternateTac then
+      -- Layout: [0] "alternate" [1] (atlasNumLit)? [2] (str)? [3] ":=" [4] body
+      if metas.isEmpty then
+        throwErrorAt tac
+          "atlas `alternate`: must follow a `result` inside the `claims := by` block"
+      let prev := metas[metas.size - 1]!
+      let numNode  := tac[1]
+      let nameNode := tac[2]
+      let body : Term := ⟨tac[4]⟩
+      let altIdx := (altCounter.get? prev.subNum).getD 0
+      let altSubNum ←
+        if numNode.getNumArgs == 0 then
+          pure s!"{prev.subNum}.alt{altIdx + 1}"
+        else
+          let raw := numNode[0]
+          match atlasNumToString? raw with
+          | none => throwErrorAt raw "atlas alternate: malformed sub-number"
+          | some s => pure s
+      altCounter := altCounter.insert prev.subNum (altIdx + 1)
+      let altName? : Option String ←
+        if nameNode.getNumArgs == 0 then pure none
+        else
+          match nameNode[0].isStrLit? with
+          | some s => pure (some s)
+          | none   => throwErrorAt nameNode "atlas alternate: expected string literal for name"
+      alternates := alternates.push {
+        subNum            := altSubNum
+        name?             := altName?
+        ty                := prev.ty
+        body              := body
+        prevResultSubNum  := prev.subNum
+        bodyIndex         := newTacs.size
+        origStx           := tac
+      }
+      -- Fake TacticInfo push, same as for `result` (#147 path-b fix).
+      pushInfoLeaf <| .ofTacticInfo {
+        elaborator  := decl_name%
+        stx         := tac
+        mctxBefore  := {}
+        goalsBefore := [⟨`Atlas.atlasAlternateFakeMVar⟩]
+        mctxAfter   := {}
+        goalsAfter  := []
+      }
+      continue
     if tac.getKind != ``atlasResultTac then
       newTacs := newTacs.push ⟨tac⟩
       continue
@@ -326,7 +417,7 @@ private def processClaimsTactics
       subNum := subNum, letter? := letter?, name? := name?
       ty := ty, origStx := tac
     }
-  return (metas, newTacs, indices)
+  return (metas, alternates, newTacs, indices)
 
 /-- Right-associated conjunction `T_1 ∧ T_2 ∧ ... ∧ T_n`. -/
 private def buildConjType (metas : Array ResultMeta) : MacroM Term := do
@@ -371,7 +462,8 @@ private def elabPhase3
                 not yet supported with `result`-block syntax; use section variables instead"
   let block ← buildBlockFromFields kind numStr fields
   let directTacs := tacticsOfSeq tacs.raw
-  let (metas, replacedTacs, indices) ← processClaimsTactics numStr kind directTacs
+  let (metas, alternates, replacedTacs, indices) ←
+    processClaimsTactics numStr kind directTacs
   if metas.isEmpty then
     throwError "atlas decl Phase 3: `claims := by` block contains no `result` items"
   -- Parent body: all transformed tactics + `exact ⟨h₁, h₂, ..., hₙ⟩`.
@@ -428,6 +520,43 @@ private def elabPhase3
     let subCmd ← liftMacroM <|
       expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty subBody
     elabCommand subCmd
+  -- Phase 4 (#139) — emit each `alternate` as a standalone theorem.
+  -- Same inline-prefix pattern as sub-results so the alternate sees the
+  -- shared haves and prior results in scope. Type is inherited from
+  -- the preceding result; only the body differs. Registered with
+  -- `alternateOf? := some (kind, prevResultSubNum)` so the dumper can
+  -- emit an `alternate_of` edge.
+  for alt in alternates do
+    let altBlock : CommentaryBlock := {
+      targetKind := kind, targetNum := alt.subNum
+      externalTarget? := none, bookPage? := none, bookEnd? := none
+      displayName? := alt.name?, aliasList := #[], aliasRefs := #[]
+      alternateOf? := some (kind, alt.prevResultSubNum)
+      bookPreface? := none, authorNotes? := none, tagList := #[]
+      suppressed := false
+    }
+    modifyEnv (atlasCommentaryExt.addEntry · altBlock)
+    let prefixTacs := replacedTacs.extract 0 alt.bodyIndex
+    let kindLit := Syntax.mkStrLit kind
+    let numLit  := Syntax.mkStrLit alt.subNum
+    let wrappedAltBody : Term ← liftMacroM <| match alt.body with
+      | `(by $bodyTacs:tacticSeq) =>
+          `(by with_atlas_panels $kindLit $numLit $bodyTacs)
+      | _ =>
+          `(by with_atlas_panels $kindLit $numLit exact $(alt.body))
+    let altLocalIdent := mkIdent (Name.mkSimple alt.subNum)
+    let altHave : TSyntax `tactic ←
+      `(tactic| have $altLocalIdent:ident : $(alt.ty) := $wrappedAltBody)
+    let altExact : TSyntax `tactic ← `(tactic| exact $altLocalIdent:ident)
+    let altTacs := prefixTacs.push altHave |>.push altExact
+    let altBody : Term ← liftMacroM <| do
+      let seq ← mkTacticSeq altTacs
+      `(by $seq:tacticSeq)
+    let altTitleStr := alt.name?.getD alt.subNum
+    let altTitleStx : TSyntax `str := Syntax.mkStrLit altTitleStr
+    let altCmd ← liftMacroM <|
+      expandAtlasTheorem kind alt.subNum altTitleStx sectionBinders none alt.ty altBody
+    elabCommand altCmd
 
 /-! ## Phase 2 elaboration (single result) -/
 

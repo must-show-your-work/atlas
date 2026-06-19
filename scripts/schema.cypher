@@ -11,9 +11,30 @@ CREATE NODE TABLE Decl(
     file STRING,
     line_start INT64,
     line_end INT64,
+    // Column ranges from `findDeclarationRanges?` — pair with the line
+    // range for byte-precise source locations / click-to-source.
+    column_start INT64,
+    column_end INT64,
     has_sorry BOOLEAN,
     is_proposition BOOLEAN,
     is_noncomputable BOOLEAN,
+    // Mining surface #7 (v1): structured type-signature pieces.
+    // `arity` = number of leading ∀/→ binders. `head_symbol` = the
+    // applied head of the conclusion (empty string when the head is
+    // a sort, literal, or otherwise not a const).
+    arity INT64,
+    head_symbol STRING,
+    // Mining surface #6: transitive axiom dependencies. Comma-joined
+    // axiom names walked from the value (and type). Includes Lean
+    // foundational axioms (`propext`, `Classical.choice`, `Quot.sound`,
+    // `sorryAx` for in-progress proofs) plus all user-declared axioms
+    // reached. `axiom_count` is the cardinality of that set; useful as
+    // a "trust depth" / "is this provable from current axioms" gauge.
+    axiom_deps STRING,
+    axiom_count INT64,
+    // Mining surface #9: structure / class `extends` parents.
+    // Comma-joined parent decl names; empty for non-structure decls.
+    extends STRING,
     // Atlas attribute metadata (nullable; populated when @[atlas …] is set
     // — typically via the `atlas <kind>` command macros in Atlas.lean).
     atlas_kind STRING,
@@ -29,6 +50,19 @@ CREATE NODE TABLE Module(
 CREATE NODE TABLE Tactic(
     name STRING PRIMARY KEY
 );
+
+// Per-occurrence tactic instance with pre-state goal count (#8).
+// One Occurrence node per source line of a tactic. Linked from the
+// Decl that owns the proof and to the Tactic by name.
+CREATE NODE TABLE TacticOccurrence(
+    id STRING PRIMARY KEY,
+    decl STRING,
+    tactic STRING,
+    line INT64,
+    goals_before INT64
+);
+CREATE REL TABLE OCCURS_IN(FROM TacticOccurrence TO Decl);
+CREATE REL TABLE OF_KIND(FROM TacticOccurrence TO Tactic);
 
 // v2 #135: per-target commentary metadata. Covers both v2-form commentary
 // (external Lean idents — mathlib, Lean core, third-party) and any future

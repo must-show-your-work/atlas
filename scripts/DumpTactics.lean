@@ -99,17 +99,26 @@ partial def firstTokenContent : Highlighted → Option String
   | .tactics _ _ _ inner => firstTokenContent inner
   | _ => none
 
-/-- Collect `(tactic_name, source_line)` pairs from a `Highlighted`
-    tree. `posToLine` converts the SubVerso start position into a
-    1-based source line. -/
+/-- Per-occurrence record: tactic name, source line, pending goal count
+    at entry (#8). A struct rather than a tuple so destructuring stays
+    unambiguous downstream (`Nat × Nat` right-associates and the inner
+    fields would unpack as a nested pair). -/
+structure TacticOccur where
+  name  : String
+  line  : Nat
+  goals : Nat
+  deriving Repr, Inhabited
+
+/-- Collect `TacticOccur` rows from a `Highlighted` tree. `posToLine`
+    converts the SubVerso start position into a 1-based source line. -/
 partial def collectTactics
-    (posToLine : Nat → Nat) : Highlighted → List (String × Nat)
+    (posToLine : Nat → Nat) : Highlighted → List TacticOccur
   | .seq xs =>
     xs.foldl (init := []) fun acc hl => acc ++ collectTactics posToLine hl
-  | .tactics _ startPos _ inner =>
-    -- Tactic token contents already lack whitespace, so no trim needed.
+  | .tactics goals startPos _ inner =>
+    let goalCount := goals.size
     let here := match firstTokenContent inner with
-      | some name => [(name, posToLine startPos)]
+      | some name => [{ name, line := posToLine startPos, goals := goalCount }]
       | none => []
     here ++ collectTactics posToLine inner
   | .span _ inner => collectTactics posToLine inner
@@ -140,12 +149,13 @@ partial def discoverModulesUnder (root : String) : IO (Array Name) := do
 structure DeclEntry where
   name    : String
   html    : String
-  tactics : List (String × Nat)
+  tactics : List TacticOccur
 
 /-- Cache format version. Bump whenever the HTML/JSON schema or the
     `tokenClass` mapping changes — old caches with a different version
-    are treated as stale and regenerated. -/
-def cacheVersion : String := "v1"
+    are treated as stale and regenerated. v2: tactic rows gain a
+    `goals` count column for mining surface #8. -/
+def cacheVersion : String := "v2"
 
 /-- Per-module cache directory under the active blueprint. One file
     per module; contents are pre-formatted JSON entry fragments matching
@@ -223,6 +233,12 @@ unsafe def cacheUpToDate (cf src : System.FilePath) : IO Bool := do
 unsafe def processModuleAt (modName : Name) (srcPath : System.FilePath)
     : IO (Array DeclEntry) := do
   try
+    -- `enableInitializersExecution` must be in scope BEFORE the
+    -- `importModules (loadExts := true)` call inside this IO block —
+    -- a top-level call in `runAll` doesn't propagate per the Lean
+    -- 4.31 / SubVerso bump. Calling here is idempotent; redundant
+    -- calls are a no-op. (#10)
+    enableInitializersExecution
     let contents ← IO.FS.readFile srcPath
     let fm := FileMap.ofString contents
     let ictx := Parser.mkInputContext contents srcPath.toString
@@ -282,12 +298,12 @@ unsafe def processModuleAt (modName : Name) (srcPath : System.FilePath)
     let (nameRanges, _) ← collectRanges.toIO coreCtx coreState
     -- Pre-render the full module's HTML and tactic list once.
     let allHtml := String.intercalate "" (hls.map renderHtml).toList
-    let allTactics : Array (String × Nat) :=
+    let allTactics : Array TacticOccur :=
       hls.foldl (init := #[]) fun acc hl => acc ++ collectTactics posToLine hl
     -- Emit one entry per atlas decl, slicing tactics by line range.
     let mut out : Array DeclEntry := #[]
     for (name, lo, hi) in nameRanges do
-      let tactics := (allTactics.filter (fun (_, ln) => lo ≤ ln && ln ≤ hi)).toList
+      let tactics := (allTactics.filter (fun t => lo ≤ t.line && t.line ≤ hi)).toList
       out := out.push { name := name.toString, html := allHtml, tactics }
     return out
   catch e =>
@@ -326,12 +342,13 @@ unsafe def runOne (bpDir : String) (modString : String) : IO Unit := do
       let htmlEsc := jsonEscape entry.html
       moduleHtml := moduleHtml.push <|
         "  \"" ++ nameEsc ++ "\":\"" ++ htmlEsc ++ "\""
-      for (tac, line) in entry.tactics do
-        let tacEsc := jsonEscape tac
+      for t in entry.tactics do
+        let tacEsc := jsonEscape t.name
         moduleTactics := moduleTactics.push <|
           "  {\"decl\":\"" ++ nameEsc ++
           "\",\"tactic\":\"" ++ tacEsc ++
-          "\",\"line\":" ++ toString line ++ "}"
+          "\",\"line\":" ++ toString t.line ++
+          ",\"goals\":" ++ toString t.goals ++ "}"
     writeCache bpDir cf moduleHtml moduleTactics
     IO.eprintln s!"[dumptactics] {mod}: wrote {moduleHtml.size} decls, {moduleTactics.size} tactics"
 
@@ -389,12 +406,13 @@ unsafe def runAll (target : String) (bpDir : String) : IO Unit := do
           let htmlEsc := jsonEscape entry.html
           moduleHtml := moduleHtml.push <|
             "  \"" ++ nameEsc ++ "\":\"" ++ htmlEsc ++ "\""
-          for (tac, line) in entry.tactics do
-            let tacEsc := jsonEscape tac
+          for t in entry.tactics do
+            let tacEsc := jsonEscape t.name
             moduleTactics := moduleTactics.push <|
               "  {\"decl\":\"" ++ nameEsc ++
               "\",\"tactic\":\"" ++ tacEsc ++
-              "\",\"line\":" ++ toString line ++ "}"
+              "\",\"line\":" ++ toString t.line ++
+              ",\"goals\":" ++ toString t.goals ++ "}"
         -- Only persist the cache if we actually got entries. An empty
         -- result usually means `processModuleAt` threw and bailed; if
         -- we wrote an empty cache here, the mtime check would mark it

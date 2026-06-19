@@ -86,6 +86,63 @@ def atlasDeps (atlasNames : NameSet) (info : ConstantInfo) : List String :=
       |>.filter atlasNames.contains
       |>.map Name.toString
 
+/-- Transitive axiom dependencies. Walks the value (and type) of `name`,
+    recursively descending into every referenced constant, and collects
+    every `axiomInfo` reached. Includes the foundational core
+    (`propext`, `Classical.choice`, `Quot.sound`) when transitively
+    used, plus `sorryAx` for sorry'd proofs, plus all user-declared
+    axioms in scope. -/
+partial def axiomDepsTransitive
+    (env : Environment) (visited : Std.HashSet Name) (name : Name)
+    : Std.HashSet Name × Std.HashSet Name := Id.run do
+  if visited.contains name then return (visited, {})
+  let visited := visited.insert name
+  match env.find? name with
+  | none => return (visited, {})
+  | some info =>
+    let here : Std.HashSet Name := match info with
+      | .axiomInfo _ => ({} : Std.HashSet Name).insert name
+      | _            => {}
+    let exprs : List Expr := match info with
+      | .thmInfo  t => [t.value, t.type]
+      | .defnInfo d => [d.value, d.type]
+      | _           => [info.type]
+    let mut visited := visited
+    let mut axioms : Std.HashSet Name := here
+    for e in exprs do
+      for n in e.getUsedConstants do
+        let (v', a) := axiomDepsTransitive env visited n
+        visited := v'
+        for ax in a do
+          axioms := axioms.insert ax
+    return (visited, axioms)
+
+/-- Number of leading `∀` / `→` binders in a type expression.
+    `∀ x : T, ∀ y : U, body` → 2. Used as the decl's "arity". -/
+partial def typeArity : Expr → Nat
+  | .forallE _ _ body _ => 1 + typeArity body
+  | _                   => 0
+
+/-- The applied head constant of the conclusion (under any leading
+    `∀` / `→` binders). For `∀ x y, x ≼ y → x ≺ y → C` we strip
+    binders, then strip applications, returning `C`'s underlying name.
+    For non-Pi types (sort, instance, etc.) the head is the expression
+    itself. Returns `Name.anonymous` if the head isn't a constant. -/
+partial def conclusionHead : Expr → Name
+  | .forallE _ _ body _ => conclusionHead body
+  | e =>
+    match e.getAppFn with
+    | .const n _ => n
+    | _          => Name.anonymous
+
+/-- The `extends` parents of a structure / class declaration. Returns
+    the parent type-head names (`getParentStructures`-equivalent) for
+    structureLike decls; empty otherwise. -/
+def extendsParents (env : Environment) (name : Name) : Array Name :=
+  match getStructureInfo? env name with
+  | none      => #[]
+  | some info => info.parentInfo.filterMap (fun p => some p.structName)
+
 /-- Escape for JSON. -/
 def jsonEscape (s : String) : String :=
   s.replace "\\" "\\\\"
@@ -121,14 +178,37 @@ def buildEntry (env : Environment) (atlasNames : NameSet)
   let modStr := jsonEscape (modOpt.getD "")
   let fileStr := jsonEscape (modOpt.map moduleToFile |>.getD "")
   let range ← findDeclarationRanges? name
-  let (lineStart, lineEnd) :=
+  let (lineStart, lineEnd, colStart, colEnd) :=
     match range with
-    | some r => (toString r.range.pos.line, toString r.range.endPos.line)
-    | none => ("null", "null")
+    | some r => (toString r.range.pos.line, toString r.range.endPos.line,
+                 toString r.range.pos.column, toString r.range.endPos.column)
+    | none => ("null", "null", "null", "null")
   let sorryFlag := if hasSorry env name then "true" else "false"
   let isProp ← try isProp info.type catch _ => pure false
   let propFlag := if isProp then "true" else "false"
   let nc := if Lean.isNoncomputable env name then "true" else "false"
+  -- Mining surfaces #4, #5 (already): file/line/col + docstring.
+  -- Mining surface #6: transitive axiom dependencies. Compute once,
+  -- emit as a JSON array.
+  let axiomNames := (axiomDepsTransitive env {} name).2
+  let axiomList := axiomNames.toList.map Name.toString
+  let axiomsJson :=
+    "[" ++ (axiomList.map (fun s => "\"" ++ jsonEscape s ++ "\"")
+            |> String.intercalate ",") ++ "]"
+  -- Mining surface #7 v1: structured type-sig pieces.
+  let arity := typeArity info.type
+  let headName := conclusionHead info.type
+  -- Stringify the head; collapse `Name.anonymous` (sort/literal heads,
+  -- conclusions that aren't applied constants) to the empty string
+  -- so the schema can treat the column as nullable-ish.
+  let headStr :=
+    if headName == Name.anonymous then "" else jsonEscape headName.toString
+  -- Mining surface #9: structure / class `extends` parents.
+  let parents := extendsParents env name
+  let parentsJson :=
+    "[" ++ (parents.toList.map
+              (fun n => "\"" ++ jsonEscape n.toString ++ "\"")
+            |> String.intercalate ",") ++ "]"
   let fields : Array String := #[
     s!"\"name\":\"{jsonEscape name.toString}\"",
     s!"\"kind\":\"{kind}\"",
@@ -140,13 +220,19 @@ def buildEntry (env : Environment) (atlasNames : NameSet)
     s!"\"file\":\"{fileStr}\"",
     s!"\"line_start\":{lineStart}",
     s!"\"line_end\":{lineEnd}",
+    s!"\"column_start\":{colStart}",
+    s!"\"column_end\":{colEnd}",
     s!"\"doc\":\"{doc}\"",
     s!"\"type\":\"{typeRaw}\"",
     s!"\"type_pp\":\"{typePpStr}\"",
     s!"\"has_sorry\":{sorryFlag}",
     s!"\"is_proposition\":{propFlag}",
     s!"\"is_noncomputable\":{nc}",
-    s!"\"deps\":{depsJson}"
+    s!"\"deps\":{depsJson}",
+    s!"\"axiom_deps\":{axiomsJson}",
+    s!"\"arity\":{arity}",
+    s!"\"head_symbol\":\"{headStr}\"",
+    s!"\"extends\":{parentsJson}"
   ]
   return "{" ++ String.intercalate "," fields.toList ++ "}"
 

@@ -532,27 +532,50 @@ def cmd_show(args: argparse.Namespace) -> int:
             """
             MATCH (d:Decl {name: $name})
             RETURN d.name, d.kind, d.type_pp, d.namespace, d.file,
-                   d.line_start, d.line_end, d.atlas_kind,
-                   d.atlas_number, d.atlas_title
+                   d.line_start, d.line_end, d.column_start, d.column_end,
+                   d.atlas_kind, d.atlas_number, d.atlas_title,
+                   d.doc, d.has_sorry, d.is_proposition, d.is_noncomputable,
+                   d.arity, d.head_symbol,
+                   d.axiom_deps, d.axiom_count, d.extends
             """,
             {"name": lookup_decl_name},
         )
         while rs.has_next():
             found_any = True
             row = rs.get_next()
-            (name, k, tp, ns, fl, ls, le, ak, an, at) = row
+            (name, k, tp, ns, fl, ls, le, cs, ce,
+             ak, an, at,
+             doc, sorry_flag, is_prop, nc,
+             arity, head, axdeps, axcount, ext) = row
             print(f"=== Decl: {name} ===")
             print(f"  kind           : {k or '(none)'}")
             if ns:
                 print(f"  namespace      : {ns}")
             if fl:
-                print(f"  file           : {fl}:{ls}-{le}")
+                print(f"  file           : {fl}:{ls}:{cs}-{le}:{ce}")
             if ak:
                 print(f"  atlas_kind     : {ak}")
                 print(f"  atlas_number   : {an or '(none)'}")
                 print(f"  atlas_title    : {at or '(none)'}")
             if tp:
                 print(f"  type           : {tp}")
+            if head:
+                print(f"  head_symbol    : {head}")
+            if arity:
+                print(f"  arity          : {arity}")
+            if sorry_flag:
+                print(f"  has_sorry      : True")
+            if is_prop:
+                print(f"  is_proposition : True")
+            if nc:
+                print(f"  is_noncomputable: True")
+            if doc:
+                print(f"  doc            : {doc}")
+            if ext:
+                print(f"  extends        : {ext}")
+            if axdeps:
+                print(f"  axiom_count    : {axcount}")
+                print(f"  axiom_deps     : {axdeps}")
             print()
 
     if found_any:

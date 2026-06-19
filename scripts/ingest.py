@@ -70,14 +70,33 @@ def insert_decls(conn: kuzu.Connection, decls: list[dict]) -> int:
         # Coerce nullable line numbers.
         line_start = d.get("line_start")
         line_end = d.get("line_end")
+        col_start = d.get("column_start")
+        col_end = d.get("column_end")
+        # Mining surface #6: axiom deps as a comma-joined string.
+        axiom_deps_list = d.get("axiom_deps") or []
+        axiom_deps_str = (
+            ",".join(axiom_deps_list)
+            if isinstance(axiom_deps_list, list) else ""
+        )
+        axiom_count = len(axiom_deps_list) if isinstance(axiom_deps_list, list) else 0
+        # Mining surface #9: extends parents as a comma-joined string.
+        extends_list = d.get("extends") or []
+        extends_str = (
+            ",".join(extends_list)
+            if isinstance(extends_list, list) else ""
+        )
         conn.execute(
             """
             CREATE (:Decl {
               name: $name, kind: $kind, type_raw: $type_raw, type_pp: $type_pp,
               doc: $doc, namespace: $namespace, file: $file,
               line_start: $line_start, line_end: $line_end,
+              column_start: $column_start, column_end: $column_end,
               has_sorry: $has_sorry, is_proposition: $is_proposition,
               is_noncomputable: $is_noncomputable,
+              arity: $arity, head_symbol: $head_symbol,
+              axiom_deps: $axiom_deps, axiom_count: $axiom_count,
+              extends: $extends,
               atlas_kind: $atlas_kind, atlas_number: $atlas_number,
               atlas_title: $atlas_title
             })
@@ -92,9 +111,16 @@ def insert_decls(conn: kuzu.Connection, decls: list[dict]) -> int:
                 "file": d.get("file", ""),
                 "line_start": line_start if line_start is not None else -1,
                 "line_end": line_end if line_end is not None else -1,
+                "column_start": col_start if col_start is not None else -1,
+                "column_end": col_end if col_end is not None else -1,
                 "has_sorry": d.get("has_sorry", False),
                 "is_proposition": d.get("is_proposition", False),
                 "is_noncomputable": d.get("is_noncomputable", False),
+                "arity": d.get("arity", 0),
+                "head_symbol": d.get("head_symbol", ""),
+                "axiom_deps": axiom_deps_str,
+                "axiom_count": axiom_count,
+                "extends": extends_str,
                 # Atlas attribute metadata. JSON `null` from the dumper
                 # (decl had no `@[atlas …]`) maps cleanly to Kuzu NULL.
                 "atlas_kind": d.get("atlas_kind"),
@@ -371,19 +397,79 @@ def insert_commentary(
 
 def insert_tactics(conn: kuzu.Connection, tac_entries: list[dict]) -> tuple[int, int, int]:
     """Insert Tactic nodes (deduplicated) and USED_TACTIC edges. Returns
-    (n_tactic_nodes, n_edges, n_decls_with_tactics)."""
+    (n_tactic_nodes, n_edges, n_decls_with_tactics).
+
+    Input shape: a flat list of `{decl, tactic, line}` rows, one per
+    tactic occurrence. We regroup by decl here so the USED_TACTIC edge
+    can carry a per-(decl, tactic) aggregate count + earliest line.
+    The flat form is what `lake exe dumptactics` writes; older callers
+    that produce the grouped `{decl, tactics: [...]}` shape continue
+    to work as a fallback below.
+    """
+    # Normalize to per-decl grouping.
+    grouped: dict[str, list[dict]] = {}
+    for row in tac_entries:
+        if "tactic" in row:
+            # Flat form from `lake exe dumptactics`.
+            d = row["decl"]
+            grouped.setdefault(d, []).append({
+                "name": row["tactic"],
+                "line": row.get("line", -1),
+                "goals": row.get("goals", -1),
+            })
+        elif "tactics" in row:
+            # Grouped form (legacy / future callers).
+            d = row["decl"]
+            grouped.setdefault(d, []).extend(row["tactics"])
     seen: set[str] = set()
     n_edges = 0
-    for entry in tac_entries:
-        for t in entry.get("tactics", []):
+    for d, ts in grouped.items():
+        for t in ts:
             seen.add(t["name"])
     for tac in seen:
         conn.execute("CREATE (:Tactic {name: $n})", {"n": tac})
-    for entry in tac_entries:
-        decl = entry["decl"]
+    # Emit one TacticOccurrence node per tactic line so #8 queries
+    # can pivot on (decl, line, goals_before) without aggregating
+    # back from the per-pair USED_TACTIC edge.
+    occ_counter = 0
+    for decl, ts in grouped.items():
+        for t in ts:
+            occ_counter += 1
+            occ_id = f"{decl}#{occ_counter}"
+            conn.execute(
+                """
+                CREATE (:TacticOccurrence {
+                  id: $id, decl: $decl, tactic: $tname,
+                  line: $line, goals_before: $goals
+                })
+                """,
+                {
+                    "id": occ_id, "decl": decl, "tname": t["name"],
+                    "line": t.get("line", -1),
+                    "goals": t.get("goals", -1),
+                },
+            )
+            conn.execute(
+                """
+                MATCH (o:TacticOccurrence {id: $oid}), (d:Decl {name: $decl})
+                CREATE (o)-[:OCCURS_IN]->(d)
+                """,
+                {"oid": occ_id, "decl": decl},
+            )
+            conn.execute(
+                """
+                MATCH (o:TacticOccurrence {id: $oid}), (t:Tactic {name: $tname})
+                CREATE (o)-[:OF_KIND]->(t)
+                """,
+                {"oid": occ_id, "tname": t["name"]},
+            )
+    # USED_TACTIC keeps the aggregated per-(decl, tactic) count for the
+    # cheap "tactic hotspots" query path; the per-occurrence shape
+    # above is for goal-state queries.
+    for decl, ts in grouped.items():
         # Aggregate by tactic name; keep earliest line.
         agg: dict[str, dict] = {}
-        for t in entry.get("tactics", []):
+        for t in ts:
             name = t["name"]
             line = t.get("line", -1)
             if name not in agg:
@@ -405,7 +491,7 @@ def insert_tactics(conn: kuzu.Connection, tac_entries: list[dict]) -> tuple[int,
                 },
             )
             n_edges += 1
-    return (len(seen), n_edges, len(tac_entries))
+    return (len(seen), n_edges, len(grouped))
 
 
 def main() -> None:

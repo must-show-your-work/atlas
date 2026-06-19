@@ -15,12 +15,11 @@ Proofs in this chapter are stubs (`sorry`). Each carries an `idea`
 or `intuition` marker sketching the intended proof; filling them in
 is the next pass.
 
-**v2 migration note (#149):** custom whitespace-padded notations
-(`≼`, `≺`, `O(...)`, `D(...)`) break the atlas claims-type parser.
-Workaround: use the underlying decl name (`parthood x y`,
-`«Proper part» x y`, `«Overlap» x y`, `«Disjoint» x y`) inside
-`claims : T` types and `claims := <term>` bodies. Use the
-notations freely in proof tactic bodies. Revisit when #149 is fixed.
+**Lean parser caveat (atlas #149, see `shed/bug-sign/`):** the
+whitespace-padded notations `≼` and `≺` need parens around each
+notation expression in claim types (e.g. `(x ≼ y) → (y ≼ x)`).
+The paren-based notations `O(x, y)` and `D(x, y)` aren't affected
+because their tokens aren't whitespace-padded.
 -/
 
 import Mereology.Ch1
@@ -38,7 +37,7 @@ atlas definition 2.1 :=
   notes "The fundamental relation for extensional mereology. Two \
          objects are the same iff they have the same parts iff they overlap \
          the same things (2.5)."
-  claims (x y : Ind) : Prop := ∃ z : Ind, parthood z x ∧ parthood z y
+  claims (x y : Ind) : Prop := ∃ z : Ind, (z ≼ x) ∧ (z ≼ y)
   [/]
 
 attribute [reducible] «Overlap»
@@ -53,7 +52,7 @@ atlas proposition 2.2.i :=
   name "Reflexivity of overlap"
   preface "Every individual overlaps itself."
   notes "Witness is the individual itself, by reflexivity of parthood (1.1)."
-  claims (x : Ind) : «Overlap» x x := by
+  claims (x : Ind) : O(x, x) := by
     idea "x is its own witness — `x ≼ x` from 1.1 gives both clauses."
     sorry
   [/]
@@ -64,7 +63,7 @@ atlas proposition 2.2.ii :=
   preface "Overlap is symmetric in its arguments."
   notes "Same witness works both ways; the existential's body is \
          symmetric in x and y after swapping clauses."
-  claims (x y : Ind) : «Overlap» x y → «Overlap» y x := by
+  claims (x y : Ind) : O(x, y) → O(y, x) := by
     idea "destructure the witness ⟨z, zPx, zPy⟩ and re-pair as ⟨z, zPy, zPx⟩."
     sorry
   [/]
@@ -77,7 +76,7 @@ atlas definition 2.3 :=
   preface "x and y are disjoint when they share no part."
   notes "Negation of overlap. The supplementation axioms 2.4 / SSP \
          constrain when two objects can be disjoint relative to a third."
-  claims (x y : Ind) : Prop := ¬ «Overlap» x y
+  claims (x y : Ind) : Prop := ¬ O(x, y)
   [/]
 
 attribute [reducible] «Disjoint»
@@ -96,9 +95,7 @@ atlas axiom 2.4 :=
          part. Without it, mereology degenerates: a thing could be \"a part of \
          y\" without anything else inside y to distinguish it."
   tags ["axiom", "supplementation"]
-  claims (x y : Ind) :
-    «Proper part» x y →
-    ∃ z : Ind, «Proper part» z y ∧ «Disjoint» z x
+  claims (x y : Ind) : (x ≺ y) → ∃ z : Ind, (z ≺ y) ∧ D(z, x)
   [/]
 
 
@@ -113,8 +110,8 @@ atlas proposition 2.5 :=
          the same object. This is what makes ≼ a *partial order on a Boolean- \
          algebra-shaped lattice* rather than just an arbitrary preorder."
   claims (x y : Ind) :
-      (∃ w : Ind, «Proper part» w x) →
-      (∀ w : Ind, «Proper part» w x ↔ «Proper part» w y) →
+      (∃ w : Ind, w ≺ x) →
+      (∀ w : Ind, (w ≺ x) ↔ (w ≺ y)) →
       x = y := by
     motivation "the headline result of ground mereology — identity is determined by parthood structure."
     idea "if x ≠ y, WLOG x has a part that y doesn't have, contradicting the same-proper-parts hypothesis. WSP supplies the witness."

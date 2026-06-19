@@ -13,8 +13,9 @@ Boolean algebra minus its bottom element.
 
 Proofs are stubs; commentary is full.
 
-**v2 migration note (#149):** notations expanded to their underlying
-decl names inside `claims : T` (see Ch1/Ch2 for the same workaround).
+**Lean parser caveat (atlas #149, see `shed/bug-sign/`):** Ch3
+uses only the paren-based `O(.,.)` notation in claim types (no
+whitespace-padded notations), so no explicit parens needed.
 -/
 
 import Mereology.Ch2
@@ -38,7 +39,7 @@ atlas axiom 3.1 :=
   tags ["axiom", "fusion", "lattice"]
   claims (φ : Ind → Prop) :
     (∃ w : Ind, φ w) →
-    ∃ σ : Ind, ∀ y : Ind, «Overlap» y σ ↔ ∃ w : Ind, φ w ∧ «Overlap» y w
+    ∃ σ : Ind, ∀ y : Ind, O(y, σ) ↔ ∃ w : Ind, φ w ∧ O(y, w)
   [/]
 
 
@@ -52,8 +53,8 @@ atlas theorem 3.2 :=
          things, so by extensionality of overlap (a consequence of 2.5), they \
          are the same individual."
   claims (φ : Ind → Prop) (σ₁ σ₂ : Ind) :
-      (∀ y : Ind, «Overlap» y σ₁ ↔ ∃ w : Ind, φ w ∧ «Overlap» y w) →
-      (∀ y : Ind, «Overlap» y σ₂ ↔ ∃ w : Ind, φ w ∧ «Overlap» y w) →
+      (∀ y : Ind, O(y, σ₁) ↔ ∃ w : Ind, φ w ∧ O(y, w)) →
+      (∀ y : Ind, O(y, σ₂) ↔ ∃ w : Ind, φ w ∧ O(y, w)) →
       σ₁ = σ₂ := by
     idea "σ₁ and σ₂ overlap the same things; combine with extensionality of proper parts (2.5) to conclude σ₁ = σ₂."
     sorry
@@ -69,7 +70,7 @@ atlas corollary 3.3 :=
   notes "Specialise Unrestricted Fusion to the predicate `λ w. w = x ∨ \
          w = y`. The fusion is the binary sum, written `x ⊔ y`."
   claims (x y : Ind) :
-      ∃ z : Ind, ∀ w : Ind, «Overlap» w z ↔ «Overlap» w x ∨ «Overlap» w y := by
+      ∃ z : Ind, ∀ w : Ind, O(w, z) ↔ O(w, x) ∨ O(w, y) := by
     idea "instantiate 3.1 with φ := (· = x ∨ · = y); the resulting σ is x ⊔ y."
     sorry
   [/]
@@ -89,7 +90,7 @@ atlas theorem 3.4 :=
   tags ["theorem", "lattice", "punchline"]
   claims (S : Ind → Prop) :
       (∃ w : Ind, S w) →
-      ∃ σ : Ind, ∀ y : Ind, «Overlap» y σ ↔ ∃ w : Ind, S w ∧ «Overlap» y w := by
+      ∃ σ : Ind, ∀ y : Ind, O(y, σ) ↔ ∃ w : Ind, S w ∧ O(y, w) := by
     motivation "the chapter's payoff: parthood is more than a partial order — it's the order of a (nearly) Boolean algebra."
     cf "Stone duality: atomic complete Boolean algebras are exactly powersets. GEM minus bottom is the same picture (4.3)."
     idea "take φ := (· ∈ S) in 3.1."

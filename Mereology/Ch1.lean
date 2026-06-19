@@ -7,11 +7,14 @@ proper-part: asymmetry and transitivity.
 
 This chapter is the foundation; everything in Ch2–4 builds on it.
 
-**v2 migration note (#149):** the custom `≼` notation breaks the
-atlas claims-type parser. Workaround during the v1→v2 cutover:
-write `parthood x y` (raw application) inside `claims : T` types,
-and use `≼` freely in proof bodies and elsewhere. Revisit when
-#149 is fixed.
+**Lean parser caveat (atlas #149, see `shed/bug-sign/`):** Lean's
+term parser fails on `x ⊑ y → …` for whitespace-padded custom
+notations (`≼`, `≺`, etc.) without parens — `axiom foo (x y : T) :
+x ⊑ y → True` errors with "type expected, got (y : T)" in plain
+Lean too. Workaround: write `(x ≼ y) → (y ≼ x) → …` — parens around
+each notation expression. The atlas v2 syntax uses Lean's
+`optDeclSig` / `declSig` parsers directly so it inherits this
+limitation but doesn't add to it; the workaround is the same.
 
 Numbering: Chapter 1, items 1–6.
 -/
@@ -41,14 +44,14 @@ atlas axiom 1.2 :=
   notes "Distinguishes mereology from a general preorder. Combined \
          with reflexivity and transitivity (1.1, 1.3), this makes ≼ a partial \
          order."
-  claims (x y : Ind) : parthood x y → parthood y x → x = y
+  claims (x y : Ind) : (x ≼ y) → (y ≼ x) → x = y
   [/]
 
 
 atlas axiom 1.3 :=
   name "Transitivity of parthood"
   preface "If x is a part of y and y is a part of z, then x is a part of z."
-  claims (x y z : Ind) : parthood x y → parthood y z → parthood x z
+  claims (x y z : Ind) : (x ≼ y) → (y ≼ z) → (x ≼ z)
   [/]
 
 
@@ -59,7 +62,7 @@ atlas definition 1.4 :=
   preface "x is a proper part of y when x is a part of y but distinct from y."
   notes "*Proper* picks out the strict version of parthood. Reflexive \
          parthood (x ≼ x) is *improper*."
-  claims (x y : Ind) : Prop := parthood x y ∧ x ≠ y
+  claims (x y : Ind) : Prop := (x ≼ y) ∧ x ≠ y
   [/]
 
 attribute [reducible] «Proper part»
@@ -76,7 +79,7 @@ atlas proposition 1.5 :=
   notes "Direct consequence of antisymmetry (1.2). The key step is \
          that both directions of proper-part would force x = y by 1.2, \
          contradicting the distinctness clause in the definition."
-  claims (x y : Ind) : «Proper part» x y → ¬ «Proper part» y x := by
+  claims (x y : Ind) : (x ≺ y) → ¬ (y ≺ x) := by
     idea "if both x ≺ y and y ≺ x held, antisymmetry (1.2) would force x = y, but proper part requires x ≠ y."
     intro xPpY yPpX
     obtain ⟨xPy, xNeY⟩ := xPpY
@@ -93,8 +96,7 @@ atlas proposition 1.6 :=
          The distinctness component is where the proper-part definition does \
          work: if x = z, then x ≼ y and y ≼ x by substitution, so x = y by \
          antisymmetry, contradicting x ≺ y."
-  claims (x y z : Ind) :
-      «Proper part» x y → «Proper part» y z → «Proper part» x z := by
+  claims (x y z : Ind) : (x ≺ y) → (y ≺ z) → (x ≺ z) := by
     intro xPpY yPpZ
     obtain ⟨xPy, xNeY⟩ := xPpY
     obtain ⟨yPz, _⟩ := yPpZ

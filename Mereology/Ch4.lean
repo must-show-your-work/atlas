@@ -12,8 +12,9 @@ written in part-talk."
 
 Proofs are stubs; commentary is full.
 
-**v2 migration note (#149):** notations expanded to their underlying
-decl names inside `claims : T` (see Ch1/Ch2 for the same workaround).
+**Lean parser caveat (atlas #149, see `shed/bug-sign/`):** the
+`≼` notation needs parens around each notation expression in
+claim types.
 -/
 
 import Mereology.Ch3
@@ -31,7 +32,7 @@ atlas definition 4.1 :=
   notes "Atoms are mereology's analogue of singleton sets. In a \
          non-atomistic model the universe might be \"gunky\" — infinitely \
          divisible — and have no atoms at all."
-  claims (a : Ind) : Prop := ¬ ∃ x : Ind, «Proper part» x a
+  claims (a : Ind) : Prop := ¬ ∃ x : Ind, x ≺ a
   [/]
 
 attribute [reducible] «Atom»
@@ -46,7 +47,7 @@ atlas axiom 4.2 :=
          it, models can be gunky (every part has further proper parts, ad \
          infinitum). With it, models are determined by their atom structure."
   tags ["axiom", "optional", "atomism"]
-  claims (x : Ind) : ∃ a : Ind, «Atom» a ∧ parthood a x
+  claims (x : Ind) : ∃ a : Ind, «Atom» a ∧ (a ≼ x)
   [/]
 
 
@@ -62,7 +63,7 @@ atlas theorem 4.3 :=
          giving a lattice isomorphism."
   tags ["theorem", "classification", "punchline"]
   claims (x y : Ind) :
-      parthood x y ↔ (∀ a : Ind, «Atom» a → parthood a x → parthood a y) := by
+      (x ≼ y) ↔ (∀ a : Ind, «Atom» a → (a ≼ x) → (a ≼ y)) := by
     motivation "the punchline — mereology is just (nonempty) Boolean algebra, written in part-talk."
     cf "Stone's representation theorem for atomic complete Boolean algebras: every such algebra is a powerset."
     idea "forward direction is direct (transitivity 1.3). Reverse uses atomism (4.2) to supply enough atoms, plus extensionality (2.5) to conclude equality at the lattice level."

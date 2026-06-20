@@ -167,13 +167,16 @@ jobs:
           path: cr-session.sqlite
           retention-days: 30
 
-      - name: Enforce kill-rate threshold
+      - name: Enforce 100% kill rate
         run: |
           nix develop -c bash -c '
             rate=$(.venv/bin/cr-rate cr-session.sqlite)
-            # `cr-rate` reports the SURVIVAL rate (% of completed
-            # mutants that survived). Pragma-filtered mutations are
-            # excluded from the denominator. Baseline: ≤8% survival
-            # (current ~5.7%, leaves a couple percent margin).
-            python3 -c "import sys; r = float(\"$rate\"); sys.exit(0 if r <= 8.0 else 1)"
+            # `cr-rate` reports the SURVIVAL rate. Documented-equivalent
+            # mutants are excluded from the denominator via
+            # `cr-filter-pragma` reading `# pragma: no mutate` comments
+            # in `scripts/atlas.py`. Every other mutation MUST die.
+            # If a new mutation survives, write a test that kills it OR
+            # justify a pragma on the source line — anything below
+            # 100% kills CI green.
+            python3 -c "import sys; r = float(\"$rate\"); sys.exit(0 if r == 0.0 else 1)"
           '

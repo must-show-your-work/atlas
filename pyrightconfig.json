@@ -1,0 +1,20 @@
+{
+  "include": ["scripts/atlas.py"],
+  "pythonVersion": "3.13",
+  "typeCheckingMode": "strict",
+  "reportGeneralTypeIssues": "error",
+  "reportMissingTypeStubs": "none",
+  "reportMissingImports": "none",
+  "reportUnknownArgumentType": "none",
+  "reportUnknownVariableType": "none",
+  "reportUnknownMemberType": "none",
+  "reportUnknownParameterType": "none",
+  "reportImplicitOverride": "none",
+  "reportImplicitStringConcatenation": "none",
+  "reportAny": "none",
+  "reportUnusedCallResult": "none",
+  "reportMissingTypeArgument": "none",
+  "reportAttributeAccessIssue": "none",
+  "reportArgumentType": "none",
+  "reportPrivateUsage": "none"
+}

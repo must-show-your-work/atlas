@@ -25,10 +25,10 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 
 # ---- Paths -----------------------------------------------------------------
@@ -68,7 +68,7 @@ def stub(verb: str, args: argparse.Namespace) -> int:
     return 0
 
 
-def run(cmd: list[str], **kwargs) -> int:
+def run(cmd: list[str], **kwargs: Any) -> int:
     """subprocess.run with reasonable defaults; returns exit code."""
     print(f"[atlas] $ {' '.join(cmd)}", file=sys.stderr)
     return subprocess.run(cmd, **kwargs).returncode
@@ -248,7 +248,7 @@ def _open_db():
     return pair
 
 
-def _print_query_results(rs) -> int:
+def _print_query_results(rs: object) -> int:
     """Print a kuzu QueryResult as plain rows. Returns the row count.
     Header is the column names taken from the result's schema."""
     cols = rs.get_column_names()
@@ -338,7 +338,7 @@ def cmd_refs(args: argparse.Namespace) -> int:
     direction_out = args.direction in ("outgoing", "both")
     direction_in = args.direction in ("incoming", "both")
 
-    def fetch(query: str, **params) -> list[tuple]:
+    def fetch(query: str, **params: Any) -> list[tuple]:
         try:
             rs = conn.execute(query, params)
         except RuntimeError as e:
@@ -424,8 +424,6 @@ def cmd_show(args: argparse.Namespace) -> int:
     `<kind>/<num>`), then falls back to the Decl table. Prints whatever
     matches.
     """
-    import kuzu  # local import: only needed for this verb
-
     db_path = _blueprint_dir() / "graph.kuzu"
     if not db_path.exists():
         print(
@@ -459,7 +457,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         )
         return 2
 
-    db, conn = _open_db()
+    _db, conn = _open_db()
 
     # Try Commentary node first.
     rs = conn.execute(

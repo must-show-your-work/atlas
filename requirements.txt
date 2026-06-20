@@ -7,3 +7,16 @@ flask
 # during the first-run venv setup.
 pytest
 cosmic-ray
+# Static type checker — pyright fork with maximally-strict defaults.
+# Drops into the cosmic-ray test command before pytest so type-only
+# mutations (e.g. `list[str] | None` → `list[str] + None` on function
+# annotations under `from __future__ import annotations`) fail
+# type-check and get scored as killed. Long-term: switch to Astral's
+# `ty` once it leaves alpha — see backlog task #11.
+basedpyright
+# Static type checker. Run via `mypy scripts/atlas.py` for ad-hoc
+# checks; included in the cosmic-ray test command so type-only
+# mutations (e.g. `list[str] | None` → `list[str] + None` on
+# function annotations under `from __future__ import annotations`)
+# fail type-check and get scored as killed.
+mypy

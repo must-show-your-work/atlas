@@ -1,5 +1,5 @@
 {
-  "include": ["scripts/atlas.py"],
+  "include": ["scripts/atlas.py", "scripts/atlas_api"],
   "pythonVersion": "3.13",
   "typeCheckingMode": "strict",
   "reportGeneralTypeIssues": "error",

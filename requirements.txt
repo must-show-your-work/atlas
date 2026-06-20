@@ -1,5 +1,8 @@
 kuzu
 flask
+# Wire-format models for `atlas_api`. Pydantic v2's JSON Schema export
+# drives the TypeScript codegen on the cartograph side.
+pydantic
 # Test deps. Required for `pytest tests/` and `cosmic-ray exec`.
 # Kept in the main requirements file (rather than a `dev-requirements.txt`)
 # because the CLI's auto-bootstrap venv is the only venv we use; splitting

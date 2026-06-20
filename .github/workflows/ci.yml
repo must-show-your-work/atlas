@@ -168,10 +168,11 @@ jobs:
         run: |
           nix develop -c bash -c '
             rate=$(.venv/bin/cr-rate cr-session.sqlite)
-            # Baseline: 88% (current measured rate ~89.7%). Remaining
-            # survivors are equivalent mutations (Python type
-            # annotations, __main__ guards, dead branches argparse
-            # intercepts first, cache-key constants). Ratchet upward
-            # if you kill more; never let green slip backwards.
-            python3 -c "import sys; r = float(\"$rate\"); sys.exit(0 if r >= 88.0 else 1)"
+            # Baseline: 90% (current measured rate ~92.1%, with
+            # basedpyright in the test command). Remaining survivors
+            # are equivalent mutations: __main__ guards never
+            # triggered under pytest, cache-key constants, dead
+            # branches argparse intercepts first, fuzzy-match deep
+            # path indices that need very narrow input shapes.
+            python3 -c "import sys; r = float(\"$rate\"); sys.exit(0 if r >= 90.0 else 1)"
           '

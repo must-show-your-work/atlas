@@ -49,11 +49,29 @@ def test_show_complex_member_indent(run_atlas):
 
 
 def test_show_complex_member_uses_endash(run_atlas):
-    """Member display uses U+2014 em-dash (`—`), not hyphen."""
+    """Member with display_name renders `<kind> <num> — <name>`.
+
+    Pin BOTH sides of the em-dash to kill the `if md:` AddNot
+    mutation: with the mutation, the em-dash gets appended when md
+    is FALSY (empty), so the test must check for the em-dash
+    appearing with REAL content after it (and the empty case
+    NOT having em-dash).
+    """
     r = run_atlas("show", "5.3")
     out = r.stdout
-    # `theorem 5.3.a — Overlap is reflexive (5.3.a)`
-    assert " — " in out
+    # The named result 5.3.a's display name from the corpus:
+    assert "theorem 5.3.a — Overlap is reflexive (5.3.a)" in out
+
+
+def test_show_complex_member_no_endash_when_no_display_name(run_atlas):
+    """An alternate (5.3.a.alt1) has empty display_name → no em-dash
+    suffix, just the bare `<kind> <num>` row."""
+    r = run_atlas("show", "5.3")
+    out = r.stdout
+    # The alt row appears without a trailing em-dash + content.
+    assert "    - theorem 5.3.a.alt1\n" in out
+    # And NOT with a trailing em-dash.
+    assert "5.3.a.alt1 — " not in out
 
 
 # ---------------------------------------------------------------------------

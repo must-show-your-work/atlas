@@ -118,6 +118,10 @@ mutate-init: mutate-setup
         echo "[mutate-init] reusing existing .mutate-fixture/ blueprint"
     fi
     .venv/bin/cosmic-ray init cosmic-ray.toml cr-session.sqlite
+    # Drop mutations on lines marked `# pragma: no mutate` — equivalent
+    # or unreachable code we've documented as un-killable. Removes them
+    # from the session DB so they don't show up in the rate or report.
+    .venv/bin/cr-filter-pragma cr-session.sqlite
 
 mutate: mutate-setup
     cd "{{mutate-worktree}}" && .venv/bin/cosmic-ray exec cosmic-ray.toml cr-session.sqlite

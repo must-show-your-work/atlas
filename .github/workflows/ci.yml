@@ -137,8 +137,11 @@ jobs:
         run: |
           nix develop -c bash -c '
             .venv/bin/cosmic-ray init cosmic-ray.toml cr-session.sqlite
+            # Drop mutations on `# pragma: no mutate` lines — equivalent
+            # or unreachable code we have documented as un-killable.
+            .venv/bin/cr-filter-pragma cr-session.sqlite
             n=$(.venv/bin/cosmic-ray dump cr-session.sqlite | grep -c "job_id")
-            echo "Enumerated $n mutations"
+            echo "Enumerated $n mutations after pragma filtering"
           '
 
       - name: Execute mutation sweep

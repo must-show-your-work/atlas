@@ -445,7 +445,10 @@ def cmd_show(args: argparse.Namespace) -> int:
         return 2  # pragma: no mutate
 
     if len(targets) == 1:  # pragma: no mutate
-        ident = targets[0]
+        # Inside this branch, len(targets) is exactly 1, so targets[0]
+        # and targets[-1] return the same element. NumberReplacer
+        # mutations 0 → -1 are equivalent in this domain. Pragma'd.
+        ident = targets[0]  # pragma: no mutate
         lookup_id = ident
         lookup_decl_name = ident
     elif len(targets) == 2:  # pragma: no mutate
@@ -632,11 +635,13 @@ def cmd_show(args: argparse.Namespace) -> int:
     rs = conn.execute("MATCH (c:Commentary) RETURN c.id")
     cmt_ids: list[str] = []
     while rs.has_next():
-        cmt_ids.append(rs.get_next()[0])
+        # Each row is a 1-tuple `(c.id,)`; [0] and [-1] both pick the
+        # only element. NumberReplacer 0 → -1 equivalent here.
+        cmt_ids.append(rs.get_next()[0])  # pragma: no mutate
     rs = conn.execute("MATCH (d:Decl) RETURN d.name")
     decl_names: list[str] = []
     while rs.has_next():
-        decl_names.append(rs.get_next()[0])
+        decl_names.append(rs.get_next()[0])  # pragma: no mutate
 
     needle = (lookup_id if lookup_decl_name is None else lookup_decl_name).lower()
     cmt_hits = [i for i in cmt_ids if needle in i.lower()]
@@ -654,8 +659,11 @@ def cmd_show(args: argparse.Namespace) -> int:
         return 1
     if total == 1:  # pragma: no mutate
         # Exactly one case-insensitive match — recurse with the canonical
-        # spelling so the user sees the full record.
-        canonical = cmt_hits[0] if cmt_hits else decl_hits[0]
+        # spelling so the user sees the full record. In this branch
+        # `total == 1` means exactly one of cmt_hits / decl_hits has
+        # length 1; the [0] / [-1] mutations on the same 1-element
+        # list are equivalent. Pragma'd.
+        canonical = cmt_hits[0] if cmt_hits else decl_hits[0]  # pragma: no mutate
         print(
             f"[atlas show] no exact match for `{ident}` — "
             f"falling through to case-insensitive match `{canonical}`:",

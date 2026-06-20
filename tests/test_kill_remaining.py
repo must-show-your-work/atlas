@@ -362,3 +362,186 @@ def test_serve_port_default_value():
     parser = atlas_mod.build_parser()
     args = parser.parse_args(["serve"])
     assert args.port == 8765
+
+
+# ---------------------------------------------------------------------------
+# L132 NotEq_Gt: `if rc != 0` vs `if rc > 0`. Diverges only for negative
+# rc. Pin via a fake subprocess that returns rc=-1.
+# ---------------------------------------------------------------------------
+
+
+def test_run_sub_prints_diagnostic_on_negative_rc(monkeypatch, tmp_path):
+    """For a subprocess returning rc=-1, the `failed (rc=-1)`
+    diagnostic must appear. Kills `if rc != 0` → `if rc > 0` (the
+    latter is False for negative rcs)."""
+    import scripts.atlas as atlas_mod
+    monkeypatch.setenv("ATLAS_BLUEPRINT_DIR", str(tmp_path))
+
+    def fake_run(cmd, **kw):
+        return SimpleNamespace(returncode=-1)
+
+    monkeypatch.setattr(atlas_mod.subprocess, "run", fake_run)
+    ns = argparse.Namespace(
+        target="Mereology", sha=None, watch=False, no_tactics=True, func=None
+    )
+    err = io.StringIO()
+    with redirect_stderr(err):
+        atlas_mod.cmd_dump(ns)
+    assert "failed (rc=-1)" in err.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# L171 NumberReplacer on `if rc != 0`: mutations to other constants.
+# Mutating `0` to `1` lets rc=1 fall through; mutating to `-1` lets
+# rc=-1 fall through. Two parametrized tests.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ingest_rc", [1, -1])
+def test_dump_ingest_specific_rc_propagates(monkeypatch, tmp_path, ingest_rc):
+    """For both rc=1 and rc=-1 on ingest stage, cmd_dump must return
+    that rc. Kills NumberReplacer mutations on `if rc != 0` that
+    change the comparison constant to 1 or -1."""
+    import scripts.atlas as atlas_mod
+    monkeypatch.setenv("ATLAS_BLUEPRINT_DIR", str(tmp_path))
+    rcs = [0, 0, 0, ingest_rc]  # only ingest fails
+
+    def fake_run(cmd, **kw):
+        i = fake_run.calls
+        fake_run.calls += 1
+        return SimpleNamespace(returncode=rcs[i] if i < len(rcs) else 0)
+    fake_run.calls = 0
+
+    monkeypatch.setattr(atlas_mod.subprocess, "run", fake_run)
+    ns = argparse.Namespace(
+        target="Mereology", sha=None, watch=False, no_tactics=True, func=None
+    )
+    rc = atlas_mod.cmd_dump(ns)
+    assert rc == ingest_rc
+
+
+# ---------------------------------------------------------------------------
+# L365 cmd_refs `dext != did` outgoing: kill `<` and `is not` mutations.
+# ---------------------------------------------------------------------------
+
+
+def test_refs_outgoing_row_omits_parens_for_lt_alphabetic_did(monkeypatch):
+    """dext > did lexicographically: original `dext != did` is True (parens
+    added); mutation `dext < did` is False (no parens). Pin parens
+    presence for the original behavior."""
+    import scripts.atlas as atlas_mod
+
+    class _FakeRS:
+        def __init__(self, rows): self._r = list(rows)
+        def has_next(self): return bool(self._r)
+        def get_next(self): return self._r.pop(0)
+
+    class _FakeConn:
+        def execute(self, q, params=None):
+            if "REFERENCES" in q and "WHERE s.id" in q:
+                # dext="z", did="a" → z > a lexicographically.
+                return _FakeRS([("a", "z")])
+            return _FakeRS([])
+
+    monkeypatch.setattr(atlas_mod, "_open_db", lambda: (object(), _FakeConn()))
+    ns = argparse.Namespace(ident="src", direction="outgoing", func=None)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        atlas_mod.cmd_refs(ns)
+    # Original behavior: parens with the external. Mutation `<` would
+    # skip them.
+    assert "  a  (z)" in out.getvalue()
+
+
+def test_refs_outgoing_row_no_parens_for_equal_content_diff_objects(monkeypatch):
+    """dext and did have same content but are distinct Python objects.
+    Original `!=` is False (no parens). Mutation `is not` is True
+    (parens). Pin no-parens to kill IsNot."""
+    import scripts.atlas as atlas_mod
+
+    class _FakeRS:
+        def __init__(self, rows): self._r = list(rows)
+        def has_next(self): return bool(self._r)
+        def get_next(self): return self._r.pop(0)
+
+    # Force different objects with same content via slicing.
+    src = "shared-content"
+    did_str = src[:14]
+    dext_str = (src + "x")[:14]  # different string object, same content
+    assert did_str == dext_str and did_str is not dext_str
+
+    class _FakeConn:
+        def execute(self, q, params=None):
+            if "REFERENCES" in q and "WHERE s.id" in q:
+                return _FakeRS([(did_str, dext_str)])
+            return _FakeRS([])
+
+    monkeypatch.setattr(atlas_mod, "_open_db", lambda: (object(), _FakeConn()))
+    ns = argparse.Namespace(ident="src", direction="outgoing", func=None)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        atlas_mod.cmd_refs(ns)
+    text = out.getvalue()
+    # Original: dext != did is False → no parens.
+    assert f"({dext_str})" not in text
+
+
+# ---------------------------------------------------------------------------
+# L379 same mutations on the INCOMING `sext != sid`.
+# ---------------------------------------------------------------------------
+
+
+def test_refs_incoming_row_parens_for_gt_alphabetic_sid(monkeypatch):
+    """sext > sid lexicographically: original `sext != sid` True (parens).
+    Mutation `sext > sid` would still be True (same direction) — but
+    mutation `sext != sid` → `sext < sid` would be False. Kill the Lt/Gt
+    swaps with strings that distinguish."""
+    import scripts.atlas as atlas_mod
+
+    class _FakeRS:
+        def __init__(self, rows): self._r = list(rows)
+        def has_next(self): return bool(self._r)
+        def get_next(self): return self._r.pop(0)
+
+    class _FakeConn:
+        def execute(self, q, params=None):
+            if "REFERENCES" in q and "WHERE d.id" in q:
+                # sid="a", sext="z" → z > a.
+                return _FakeRS([("a", "z")])
+            return _FakeRS([])
+
+    monkeypatch.setattr(atlas_mod, "_open_db", lambda: (object(), _FakeConn()))
+    ns = argparse.Namespace(ident="target", direction="incoming", func=None)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        atlas_mod.cmd_refs(ns)
+    # Original behavior: parens.
+    assert "  a  (z)" in out.getvalue()
+
+
+def test_refs_incoming_row_no_parens_for_equal_content_diff_objects(monkeypatch):
+    """Same as outgoing IsNot kill, but for the incoming row path."""
+    import scripts.atlas as atlas_mod
+
+    class _FakeRS:
+        def __init__(self, rows): self._r = list(rows)
+        def has_next(self): return bool(self._r)
+        def get_next(self): return self._r.pop(0)
+
+    src = "incoming-content"
+    sid_str = src[:15]
+    sext_str = (src + "y")[:15]
+    assert sid_str == sext_str and sid_str is not sext_str
+
+    class _FakeConn:
+        def execute(self, q, params=None):
+            if "REFERENCES" in q and "WHERE d.id" in q:
+                return _FakeRS([(sid_str, sext_str)])
+            return _FakeRS([])
+
+    monkeypatch.setattr(atlas_mod, "_open_db", lambda: (object(), _FakeConn()))
+    ns = argparse.Namespace(ident="target", direction="incoming", func=None)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        atlas_mod.cmd_refs(ns)
+    assert f"({sext_str})" not in out.getvalue()

@@ -190,14 +190,12 @@ def cmd_import(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    """Serve the static viewer + annotation API over HTTP.
+    """Serve the cartograph SPA over HTTP.
 
-    Static files use layered resolution (project first, then atlas
-    package) so a downstream repo only needs `blueprint/graph.json`
-    to get the full viewer. The annotation API (`/api/flags`,
-    `/api/notes`) is backed by SQLite at
-    `<project>/blueprint/atlas.sqlite`, kept out of the
-    `just graph` regen path so reviewer notes survive a rebuild.
+    Hosts the cartograph build (`<atlas_root>/../cartograph/build/`,
+    override with `CARTOGRAPH_BUILD_DIR`). cartograph reads its data
+    from the bundled `.lbug` static asset via compass-wasm — no
+    server-side graph engine, no `/api/*` round-trips.
 
     Listens on `0.0.0.0:<port>` by default so the server is reachable
     from other hosts on the LAN once the local firewall is opened:

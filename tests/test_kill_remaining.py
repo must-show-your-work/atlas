@@ -491,11 +491,10 @@ def test_refs_outgoing_row_no_parens_for_equal_content_diff_objects(monkeypatch)
 # ---------------------------------------------------------------------------
 
 
-def test_refs_incoming_row_parens_for_gt_alphabetic_sid(monkeypatch):
-    """sext > sid lexicographically: original `sext != sid` True (parens).
-    Mutation `sext > sid` would still be True (same direction) — but
-    mutation `sext != sid` → `sext < sid` would be False. Kill the Lt/Gt
-    swaps with strings that distinguish."""
+def test_refs_incoming_row_parens_for_lt_alphabetic_sid(monkeypatch):
+    """sext < sid lexicographically: original `sext != sid` True (parens).
+    Mutation `sext > sid` would be False (no parens). Kills the Gt
+    swap on L379."""
     import scripts.atlas as atlas_mod
 
     class _FakeRS:
@@ -506,8 +505,8 @@ def test_refs_incoming_row_parens_for_gt_alphabetic_sid(monkeypatch):
     class _FakeConn:
         def execute(self, q, params=None):
             if "REFERENCES" in q and "WHERE d.id" in q:
-                # sid="a", sext="z" → z > a.
-                return _FakeRS([("a", "z")])
+                # sid="z", sext="a" → a < z.
+                return _FakeRS([("z", "a")])
             return _FakeRS([])
 
     monkeypatch.setattr(atlas_mod, "_open_db", lambda: (object(), _FakeConn()))
@@ -515,8 +514,9 @@ def test_refs_incoming_row_parens_for_gt_alphabetic_sid(monkeypatch):
     out = io.StringIO()
     with redirect_stdout(out):
         atlas_mod.cmd_refs(ns)
-    # Original behavior: parens.
-    assert "  a  (z)" in out.getvalue()
+    # Original `sext != sid` True → parens with sext.
+    # Mutation `sext > sid` False (a > z is False) → no parens.
+    assert "  z  (a)" in out.getvalue()
 
 
 def test_refs_incoming_row_no_parens_for_equal_content_diff_objects(monkeypatch):

@@ -39,12 +39,30 @@ def _cartograph_build_dir(atlas_root: Path) -> Path:
     return atlas_root.parent / "cartograph" / "build"
 
 
-def create_app(atlas_root: Path, project_root: Path) -> Flask:
-    """Build the Flask app. `project_root` is unused now — kept in the
-    signature for atlas.py compatibility."""
-    del project_root  # unused
+def create_app(atlas_root: Path, blueprint_dir: Path) -> Flask:
+    """Build the Flask app.
+
+    `blueprint_dir` is the consumer-project's blueprint/ directory; the
+    `<blueprint>/atlas.lbug` artifact (produced by `atlas ingest`) is
+    served at `/atlas.lbug` so cartograph can fetch it as a static
+    asset.
+    """
     app = Flask(__name__, static_folder=None)
     app.config["CARTOGRAPH_DIR"] = _cartograph_build_dir(atlas_root)
+    app.config["BLUEPRINT_DIR"] = blueprint_dir
+
+    @app.get("/atlas.lbug")
+    def atlas_lbug():
+        bp = app.config["BLUEPRINT_DIR"]
+        lbug = bp / "atlas.lbug"
+        if not lbug.is_file():
+            return jsonify({
+                "error": (
+                    f"no atlas.lbug at {lbug}. "
+                    "Run `atlas serve --refresh` or `atlas ingest` first."
+                )
+            }), 503
+        return send_from_directory(bp, "atlas.lbug")
 
     @app.get("/")
     def index():
@@ -79,17 +97,25 @@ def create_app(atlas_root: Path, project_root: Path) -> Flask:
     return app
 
 
-def serve(atlas_root: Path, project_root: Path, host: str, port: int) -> int:
-    del project_root  # unused since the API layer's gone
-    app = create_app(atlas_root, atlas_root)
+def serve(atlas_root: Path, blueprint_dir: Path, host: str, port: int) -> int:
+    app = create_app(atlas_root, blueprint_dir)
     cdir = app.config["CARTOGRAPH_DIR"]
+    bp = app.config["BLUEPRINT_DIR"]
     print(f"[atlas serve] atlas package:    {atlas_root}", file=sys.stderr)
     print(f"[atlas serve] cartograph dist:  {cdir}", file=sys.stderr)
+    print(f"[atlas serve] blueprint:        {bp}", file=sys.stderr)
+    print(f"[atlas serve] atlas.lbug:       {bp / 'atlas.lbug'}", file=sys.stderr)
     print(f"[atlas serve] listening on:     http://{host}:{port}/", file=sys.stderr)
     if not (cdir / "index.html").is_file():
         print(
             f"[atlas serve] WARN: no cartograph build at {cdir} — "
             "run `npm run build` in cartograph/",
+            file=sys.stderr,
+        )
+    if not (bp / "atlas.lbug").is_file():
+        print(
+            f"[atlas serve] WARN: no atlas.lbug at {bp / 'atlas.lbug'} — "
+            "cartograph will fail to load. Run `atlas serve --refresh`.",
             file=sys.stderr,
         )
     if host == "0.0.0.0":

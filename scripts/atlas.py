@@ -58,6 +58,37 @@ def _blueprint_dir() -> Path:
     return Path(val) if val else BLUEPRINT_DIR
 
 
+def _compass_bin() -> Path | None:
+    """Locate the compass CLI binary.
+
+    Resolution order:
+      1. `COMPASS_BIN` env var.
+      2. `$PATH` (shutil.which).
+      3. Sibling-repo cargo target: `<atlas>/../compass/target/release/compass`.
+      4. Sibling-repo debug target: `<atlas>/../compass/target/debug/compass`.
+
+    Returns None if no compass binary is found.
+    """
+    override = os.environ.get("COMPASS_BIN")
+    if override:
+        p = Path(override)
+        return p if p.is_file() else None
+
+    import shutil
+    found = shutil.which("compass")
+    if found:
+        return Path(found)
+
+    compass_root = ATLAS_ROOT.parent / "compass"
+    for candidate in (
+        compass_root / "target" / "release" / "compass",
+        compass_root / "target" / "debug" / "compass",
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 # ---- Helpers ---------------------------------------------------------------
 
 def stub(verb: str, args: argparse.Namespace) -> int:
@@ -77,7 +108,7 @@ def run(cmd: list[str], **kwargs: Any) -> int:
 # ---- Subcommands -----------------------------------------------------------
 
 def cmd_dump(args: argparse.Namespace) -> int:
-    """Strip-mine a Lean target into the atlas graph.
+    """Strip-mine a Lean target into atlas's JSON dump artifacts.
 
     Runs the full dump pipeline against `--target <Module>`:
 
@@ -88,11 +119,13 @@ def cmd_dump(args: argparse.Namespace) -> int:
       4. `lake exe dumptactics`             — per-decl tactic
                                               occurrences + highlighted
                                               source (unless --no-tactics)
-      5. `python scripts/ingest.py`         — load everything into kuzu
+
+    Produces `<blueprint>/decls.json`, `commentary.json`, `modules.json`,
+    `tactics.json`, `markers.json`, `highlighted.json` — the JSON wire
+    format consumed by `atlas ingest`.
 
     Subprocesses inherit `ATLAS_TARGET_MODULE` and `ATLAS_BLUEPRINT_DIR`
-    so the Lean dumpers and the Python ingest agree on the target and
-    output paths.
+    so the Lean dumpers agree on the target and output paths.
 
     --target <module> selects the Lean root (e.g. `HighTide`,
     `Geometry`, `Mereology`). Defaults to `ATLAS_TARGET_MODULE`.
@@ -165,17 +198,64 @@ def cmd_dump(args: argparse.Namespace) -> int:
         if not tactics_json.exists():
             tactics_json.write_text("[]")
 
-    # 5. Ingest everything into kuzu.
-    ingest_py = ATLAS_ROOT / "scripts" / "ingest.py"
-    rc = _run_sub([sys.executable, str(ingest_py)], "ingest")
-    if rc != 0:
-        return rc
-
     print(
-        f"[atlas dump] target={target} → dump + ingest complete; "
-        f"DB at {bp}/graph.kuzu",
+        f"[atlas dump] target={target} → JSON dumps written to {bp}",
         file=sys.stderr,
     )
+    return 0
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    """Read atlas's JSON dumps + produce a Ladybug graph DB.
+
+    Shells out to the compass CLI (Rust binary) which reads
+    `<blueprint>/decls.json` + `commentary.json` and writes
+    `<blueprint>/atlas.lbug`. The .lbug is what cartograph loads
+    via compass-wasm in the browser.
+
+    `--blueprint <dir>` overrides the default `<project>/blueprint/`.
+    """
+    bp = Path(args.blueprint) if args.blueprint else _blueprint_dir()
+    if not bp.is_dir():
+        print(
+            f"[atlas ingest] no blueprint dir at {bp} — run `atlas dump` first.",
+            file=sys.stderr,
+        )
+        return 2
+    decls = bp / "decls.json"
+    if not decls.is_file():
+        print(
+            f"[atlas ingest] no decls.json at {decls} — run `atlas dump` first.",
+            file=sys.stderr,
+        )
+        return 2
+
+    compass = _compass_bin()
+    if compass is None:
+        print(
+            "[atlas ingest] compass binary not found. Build it via\n"
+            "    cd <workspace>/compass && cargo build --release -p compass-native\n"
+            "or set COMPASS_BIN=<path-to-compass>.",
+            file=sys.stderr,
+        )
+        return 2
+
+    out = bp / "atlas.lbug"
+    # Compass overwrites the output if it exists. Pre-deletion is a
+    # belt-and-braces — sidesteps any "file is locked" surprises if a
+    # previous run died mid-write.
+    if out.exists():
+        if out.is_dir():
+            import shutil
+            shutil.rmtree(out)
+        else:
+            out.unlink()
+
+    rc = run([str(compass), "ingest", str(bp), "-o", str(out)])
+    if rc != 0:
+        print(f"[atlas ingest] compass exited with rc={rc}", file=sys.stderr)
+        return rc
+    print(f"[atlas ingest] wrote {out}", file=sys.stderr)
     return 0
 
 
@@ -192,10 +272,13 @@ def cmd_import(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     """Serve the cartograph SPA over HTTP.
 
+    One-stop-shop: if `<blueprint>/atlas.lbug` is missing, runs
+    `atlas dump` then `atlas ingest` automatically. `--refresh`
+    forces a re-dump + re-ingest even if the .lbug exists.
+
     Hosts the cartograph build (`<atlas_root>/../cartograph/build/`,
-    override with `CARTOGRAPH_BUILD_DIR`). cartograph reads its data
-    from the bundled `.lbug` static asset via compass-wasm — no
-    server-side graph engine, no `/api/*` round-trips.
+    override with `CARTOGRAPH_BUILD_DIR`); cartograph reads its data
+    from `<blueprint>/atlas.lbug` via compass-wasm.
 
     Listens on `0.0.0.0:<port>` by default so the server is reachable
     from other hosts on the LAN once the local firewall is opened:
@@ -204,10 +287,39 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     Set `--host 127.0.0.1` to bind loopback-only.
     """
+    bp = _blueprint_dir()
+    lbug = bp / "atlas.lbug"
+
+    need_refresh = args.refresh or not lbug.exists()
+    if need_refresh:
+        reason = "--refresh" if args.refresh else f"no atlas.lbug at {lbug}"
+        print(f"[atlas serve] refreshing dataset ({reason})", file=sys.stderr)
+
+        # Run dump (unless --no-dump is set; useful when JSON is fresh
+        # but the .lbug needs rebuilding, e.g. after a compass change).
+        if not args.no_dump:
+            dump_args = argparse.Namespace(
+                target=args.target,
+                no_tactics=args.no_tactics,
+                sha=None,
+                watch=False,
+            )
+            rc = cmd_dump(dump_args)
+            if rc != 0:
+                print("[atlas serve] dump failed; aborting", file=sys.stderr)
+                return rc
+
+        # Run ingest.
+        ingest_args = argparse.Namespace(blueprint=str(bp))
+        rc = cmd_ingest(ingest_args)
+        if rc != 0:
+            print("[atlas serve] ingest failed; aborting", file=sys.stderr)
+            return rc
+
     # Lazy import so non-serve subcommands don't pay Flask startup cost.
     sys.path.insert(0, str(Path(__file__).resolve().parent))  # pragma: no mutate
     from serve_app import serve as _serve
-    return _serve(ATLAS_ROOT, PROJECT_ROOT, args.host, args.port)
+    return _serve(ATLAS_ROOT, bp, args.host, args.port)
 
 
 # Module-level cache so repeat in-process calls (test fixture,
@@ -739,6 +851,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "slow / OOM-prone on Mathlib-heavy targets)")
     p_dump.set_defaults(func=cmd_dump)
 
+    # ingest — JSON dumps → atlas.lbug via compass-native.
+    p_ing = sub.add_parser("ingest", help="build atlas.lbug from the JSON dumps")
+    p_ing.add_argument("--blueprint", default=None,
+                       help="blueprint dir (default: <project>/blueprint/)")
+    p_ing.set_defaults(func=cmd_ingest)
+
     # import
     p_imp = sub.add_parser("import", help="import a dump into the kuzu DB")
     p_imp.add_argument("path", nargs="?", default=None,
@@ -749,11 +867,20 @@ def build_parser() -> argparse.ArgumentParser:
     # everywhere so `nixos-firewall-tool open tcp 8765` works out of the
     # box. Host defaults to 0.0.0.0 so the firewall opening actually
     # buys you something; pass `--host 127.0.0.1` for loopback-only.
-    p_srv = sub.add_parser("serve", help="serve the static viewer")
+    p_srv = sub.add_parser("serve", help="serve cartograph (auto dump+ingest if needed)")
     p_srv.add_argument("--port", type=int, default=8765,
                        help="HTTP port (default 8765 — the canonical atlas port)")
     p_srv.add_argument("--host", default="0.0.0.0",
                        help="bind address (default 0.0.0.0 — all interfaces)")
+    p_srv.add_argument("--refresh", action="store_true",
+                       help="force re-dump + re-ingest before serving")
+    p_srv.add_argument("--no-dump", action="store_true",
+                       help="skip the dump step on auto-refresh (ingest only — useful "
+                            "when the JSON dumps are fresh but compass changed)")
+    p_srv.add_argument("--target", default=DEFAULT_TARGET,
+                       help="Lean target for the auto-dump (defaults to ATLAS_TARGET_MODULE)")
+    p_srv.add_argument("--no-tactics", action="store_true",
+                       help="skip dumptactics during the auto-dump")
     p_srv.add_argument("--watch", action="store_true",
                        help="auto re-dump + re-import on change (not yet implemented)")
     p_srv.set_defaults(func=cmd_serve)

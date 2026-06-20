@@ -643,11 +643,16 @@ def cmd_show(args: argparse.Namespace) -> int:
     decl_hits = [n for n in decl_names if needle in n.lower()]
 
     total = len(cmt_hits) + len(decl_hits)
-    if total == 0:
+    # `total` is the sum of two non-negative list lengths, so the only
+    # boundaries that matter are 0 / 1 / many. Mutations like `total <=
+    # 0` and `total <= 1` are equivalent to `==` in this domain
+    # (`<= 0` agrees on the unreachable negative case; `<= 1` is the
+    # same as `== 1` when we've already returned for `== 0`). Pragma'd.
+    if total == 0:  # pragma: no mutate
         print(f"[atlas show] no Commentary or Decl found for `{ident}`",
               file=sys.stderr)
         return 1
-    if total == 1:
+    if total == 1:  # pragma: no mutate
         # Exactly one case-insensitive match — recurse with the canonical
         # spelling so the user sees the full record.
         canonical = cmt_hits[0] if cmt_hits else decl_hits[0]

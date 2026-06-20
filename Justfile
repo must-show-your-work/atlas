@@ -24,44 +24,19 @@ update:
     lake update
 
 # ---------------------------------------------------------------------
-# Graph / display pipeline (checkpointed from GIYF).
-#
-# These recipes will not work as-is in a standalone Atlas package —
-# the Lean dumpers in `scripts/` hardcode `import Geometry` and the
-# Python pipeline expects `blueprint/`-relative paths. See
-# CHECKPOINT.md for what needs adapting when Atlas truly migrates.
+# Graph regen.
 # ---------------------------------------------------------------------
 
-# Rebuild the theorem graph database from a clean Lean build.
-# Requires `nix develop` so `kuzu` (CLI + Python) and venv are on PATH.
+# Rebuild the kuzu DB from a clean Lean build, against the current
+# `ATLAS_TARGET_MODULE`. Same shape as the CLI's `atlas dump` — kept
+# as a `just` recipe so non-Python callers can `just graph` from any
+# atlas-consuming repo's root.
 graph:
     lake build
     lake exe dumpdecls
     lake exe dumpimports
     -python scripts/run_dumptactics.py
     python scripts/ingest.py
-    python scripts/export_graph.py
-
-# Serve the static dep-graph viewer over HTTP (browsers block `file://`
-# `fetch` of sibling JSON, so a local server is the path of least
-# resistance). Assumes `just graph` has produced blueprint/graph.json.
-graph-view port="8765":
-    @echo "Open http://localhost:{{port}}/scripts/graph.html"
-    @python -m http.server {{port}}
-
-# Serve the table-of-contents viewer (parallel to `graph-view`). Same
-# data source; left pane lists all atlas decls grouped by kind/file,
-# right pane renders the selected decl's card. The card layout here is
-# the source of truth that the graph view will eventually adopt.
-toc-view port="8765":
-    @echo "Open http://localhost:{{port}}/scripts/toc.html"
-    @python -m http.server {{port}}
-
-# Run a bundled query, or list them when called with no name.
-#   `just q`              — list all queries with one-line descriptions
-#   `just q sorry_blocked`— print the query's legend, then run it
-q name="":
-    @./scripts/q.sh "{{name}}"
 
 # ---------------------------------------------------------------------
 # CLI tests (Python).

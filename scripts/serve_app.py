@@ -30,6 +30,22 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from atlas_api import Atlas  # noqa: E402
+from atlas_api.models import QueryResult  # noqa: E402
+
+
+def _esc(s: str) -> str:
+    """Quote a string for cypher single-quoted-string contexts.
+
+    Used because we inline `{decl_name}` into queries instead of
+    threading kuzu's $-param binding (which doesn't round-trip
+    through `Atlas.query` cleanly in Phase 1). Escapes only the
+    minimal set kuzu's parser cares about.
+    """
+    return s.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _empty() -> QueryResult:
+    return QueryResult(columns=[], rows=[], row_count=0)
 
 
 def _cartograph_build_dir(atlas_root: Path) -> Path:
@@ -83,23 +99,155 @@ def create_app(atlas_root: Path, project_root: Path) -> Flask:
 
     # -------- API: graph data --------
 
-    @app.get("/api/theorems")
-    def list_theorems():
+    def _rows_as_dicts(r):
+        return [dict(zip(r.columns, row)) for row in r.rows]
+
+    @app.get("/api/decls")
+    def list_decls():
+        """All atlas-tagged decls, joined to their Commentary for the
+        title row. Powers the TOC pane in cartograph."""
         r = _atlas().query(
             "cypher",
-            f"""
-            MATCH (d:Decl)
-            WHERE d.atlas_kind IN [{_THEOREM_KINDS}]
-            RETURN d.atlas_kind  AS atlas_kind,
-                   d.atlas_number AS atlas_number,
-                   d.atlas_title  AS name,
-                   d.has_sorry    AS has_sorry,
-                   d.file         AS file,
-                   d.line_start   AS line_start
-            ORDER BY d.atlas_number
+            """
+            MATCH (c:Commentary)-[:COMMENTS_ON]->(d:Decl)
+            WHERE c.target_kind <> 'external'
+            RETURN c.target_kind   AS atlas_kind,
+                   c.target_num    AS atlas_number,
+                   c.display_name  AS display_name,
+                   c.suppressed    AS suppressed,
+                   c.tags          AS tags,
+                   d.name          AS decl_name,
+                   d.has_sorry     AS has_sorry,
+                   d.file          AS file,
+                   d.line_start    AS line_start
+            ORDER BY c.target_num
             """,
         )
-        return jsonify([dict(zip(r.columns, row)) for row in r.rows])
+        return jsonify(_rows_as_dicts(r))
+
+    @app.get("/api/decl/<path:atlas_kind>/<path:atlas_number>")
+    def get_decl(atlas_kind: str, atlas_number: str):
+        """Full detail bundle for one atlas decl: Commentary fields,
+        Decl fields, outgoing + incoming USES, ALTERNATE_OF, MEMBER_OF
+        complexes. Powers the right pane in cartograph."""
+        a = _atlas()
+
+        # The Commentary + Decl join, in one pass. Params inlined via
+        # `_esc` since `Atlas.query` is `(lang, text)` only in Phase 1
+        # — kuzu's $-param binding lives on the raw driver and we
+        # don't surface it through the API yet.
+        head = a.query(
+            "cypher",
+            f"""
+            MATCH (c:Commentary {{target_kind: '{_esc(atlas_kind)}', target_num: '{_esc(atlas_number)}'}})
+            OPTIONAL MATCH (c)-[:COMMENTS_ON]->(d:Decl)
+            RETURN c.id              AS id,
+                   c.target_kind     AS atlas_kind,
+                   c.target_num      AS atlas_number,
+                   c.display_name    AS display_name,
+                   c.preface         AS preface,
+                   c.notes           AS notes,
+                   c.page            AS page,
+                   c.page_end        AS page_end,
+                   c.tags            AS tags,
+                   c.aliases         AS aliases,
+                   c.alias_refs      AS alias_refs,
+                   c.suppressed      AS suppressed,
+                   d.name            AS decl_name,
+                   d.kind            AS lean_kind,
+                   d.namespace       AS namespace,
+                   d.type_pp         AS type_pp,
+                   d.file            AS file,
+                   d.line_start      AS line_start,
+                   d.line_end        AS line_end,
+                   d.has_sorry       AS has_sorry,
+                   d.is_proposition  AS is_proposition,
+                   d.is_noncomputable AS is_noncomputable,
+                   d.arity           AS arity,
+                   d.head_symbol     AS head_symbol,
+                   d.axiom_count     AS axiom_count,
+                   d.axiom_deps      AS axiom_deps,
+                   d.extends         AS extends_,
+                   d.doc             AS doc
+            """,
+        )
+        # kuzu's Python driver passes the bind dict positional;
+        # use the conn directly via the backend for $-params support.
+        rows = head.rows
+        if not rows:
+            abort(404, description=f"no decl for kind={atlas_kind} num={atlas_number}")
+        d = dict(zip(head.columns, rows[0]))
+
+        # Outgoing USES (cites).
+        uses_out = a.query(
+            "cypher",
+            f"""
+            MATCH (src:Decl {{name: '{_esc(d['decl_name'] or '')}'}})-[:USES]->(dst:Decl)
+            RETURN dst.atlas_kind AS atlas_kind,
+                   dst.atlas_number AS atlas_number,
+                   dst.atlas_title  AS name,
+                   dst.name         AS decl_name
+            ORDER BY dst.atlas_number
+            """,
+        ) if d.get("decl_name") else _empty()
+
+        # Incoming USES (cited-by).
+        uses_in = a.query(
+            "cypher",
+            f"""
+            MATCH (src:Decl)-[:USES]->(dst:Decl {{name: '{_esc(d['decl_name'] or '')}'}})
+            RETURN src.atlas_kind AS atlas_kind,
+                   src.atlas_number AS atlas_number,
+                   src.atlas_title  AS name,
+                   src.name         AS decl_name
+            ORDER BY src.atlas_number
+            """,
+        ) if d.get("decl_name") else _empty()
+
+        # ALTERNATE_OF — if this decl is an alternate, who's the canonical?
+        alt_of = a.query(
+            "cypher",
+            f"""
+            MATCH (c:Commentary {{target_kind: '{_esc(atlas_kind)}', target_num: '{_esc(atlas_number)}'}})
+                  -[:ALTERNATE_OF]->(canon:Commentary)
+            RETURN canon.target_kind AS atlas_kind,
+                   canon.target_num  AS atlas_number,
+                   canon.display_name AS name
+            """,
+        )
+
+        # ALTERNATE_OF (incoming) — alternates of THIS decl.
+        alts = a.query(
+            "cypher",
+            f"""
+            MATCH (alt:Commentary)-[:ALTERNATE_OF]->(canon:Commentary {{target_kind: '{_esc(atlas_kind)}', target_num: '{_esc(atlas_number)}'}})
+            RETURN alt.target_kind  AS atlas_kind,
+                   alt.target_num   AS atlas_number,
+                   alt.display_name AS name
+            ORDER BY alt.target_num
+            """,
+        )
+
+        # MEMBER_OF Complex.
+        complexes = a.query(
+            "cypher",
+            f"""
+            MATCH (:Commentary {{target_kind: '{_esc(atlas_kind)}', target_num: '{_esc(atlas_number)}'}})
+                  -[:MEMBER_OF]->(cx:Complex)
+            RETURN cx.name  AS name,
+                   cx.level AS level
+            ORDER BY cx.level, cx.name
+            """,
+        )
+
+        return jsonify({
+            **d,
+            "uses_out": _rows_as_dicts(uses_out),
+            "uses_in":  _rows_as_dicts(uses_in),
+            "alternate_of": _rows_as_dicts(alt_of),
+            "alternates":   _rows_as_dicts(alts),
+            "complexes":    _rows_as_dicts(complexes),
+        })
 
     @app.get("/api/schema")
     def get_schema():

@@ -17,3 +17,5 @@ blueprint/
 cr-session.sqlite
 cr-session.sqlite.lock
 cr-report.html
+cr-numbering.sqlite
+cr-numbering.sqlite.lock

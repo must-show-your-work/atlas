@@ -39,14 +39,24 @@ from atlas_api.models import (
     RelTable,
     Schema,
 )
+from atlas_api.numbering import (
+    AtlasSegment,
+    atlas_sort_key,
+    parse_atlas_number,
+    parse_atlas_segment,
+)
 from atlas_api.backends import StorageBackend
 
 __all__ = [
     "Atlas",
+    "AtlasSegment",
     "FeatureSet",
     "NodeTable",
     "QueryResult",
     "RelTable",
     "Schema",
     "StorageBackend",
+    "atlas_sort_key",
+    "parse_atlas_number",
+    "parse_atlas_segment",
 ]

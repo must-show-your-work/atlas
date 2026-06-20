@@ -1,0 +1,20 @@
+# Mutation testing config for `atlas_api.numbering`.
+#
+# Separate from `cosmic-ray.toml` (which targets `scripts/atlas.py`) so
+# each pure-data module can be mutated independently. `numbering` is
+# ~50 LOC of pure algorithmic code — a fast, deterministic sweep,
+# well-suited as a per-commit pre-push check.
+#
+# Same isolation pattern: runs in the `../.tmp/atlas-mutate` worktree.
+
+[cosmic-ray]
+module-path = "scripts/atlas_api/numbering.py"
+timeout = 30.0
+excluded-modules = []
+# Type-check the module first so type-only mutations score as kills.
+# Then run only the numbering tests (-k filter) — they're isolated
+# from the rest of the suite and don't need the kuzu fixture.
+test-command = "sh -c '.venv/bin/basedpyright scripts/atlas_api/numbering.py && .venv/bin/python -m pytest tests/test_atlas_numbering.py -x -q --tb=no'"
+
+[cosmic-ray.distributor]
+name = "local"

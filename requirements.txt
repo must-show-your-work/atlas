@@ -9,6 +9,9 @@ pydantic
 # would mean a second bootstrap path. Cost is one extra `pip install`
 # during the first-run venv setup.
 pytest
+# Property-based testing — used alongside table-driven pytest cases
+# for pure-data modules (e.g. atlas_api.numbering).
+hypothesis
 cosmic-ray
 # Static type checker — pyright fork with maximally-strict defaults.
 # Drops into the cosmic-ray test command before pytest so type-only

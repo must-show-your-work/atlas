@@ -29,7 +29,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from atlas_api import Atlas  # noqa: E402
+from atlas_api import Atlas, atlas_sort_key  # noqa: E402
 from atlas_api.models import QueryResult  # noqa: E402
 
 
@@ -46,6 +46,30 @@ def _esc(s: str) -> str:
 
 def _empty() -> QueryResult:
     return QueryResult(columns=[], rows=[], row_count=0)
+
+
+# Commentary + Decl fields kuzu serializes as comma-joined strings —
+# atlas's ingestion stores LIST<STRING> as a CSV blob. We split at the
+# API boundary so JSON consumers get proper arrays.
+_CSV_FIELDS: frozenset[str] = frozenset(
+    {"tags", "aliases", "alias_refs", "axiom_deps", "extends_"}
+)
+
+
+def _split_csv(s: str | None) -> list[str]:
+    """Kuzu CSV → list[str]. Trims whitespace, drops empties."""
+    if not s:
+        return []
+    return [p.strip() for p in s.split(",") if p.strip()]
+
+
+def _normalize_csv_fields(d: dict[str, object]) -> dict[str, object]:
+    """Return a copy of `d` with `_CSV_FIELDS` split into list[str]."""
+    out: dict[str, object] = dict(d)
+    for k in _CSV_FIELDS:
+        if k in out and isinstance(out[k], str):
+            out[k] = _split_csv(out[k])
+    return out
 
 
 def _cartograph_build_dir(atlas_root: Path) -> Path:
@@ -105,7 +129,12 @@ def create_app(atlas_root: Path, project_root: Path) -> Flask:
     @app.get("/api/decls")
     def list_decls():
         """All atlas-tagged decls, joined to their Commentary for the
-        title row. Powers the TOC pane in cartograph."""
+        title row. Powers the TOC pane in cartograph.
+
+        Sorted by `atlas_sort_key` so e.g. "5.10" follows "5.3" and
+        sibling alternates ("5.3.a", "5.3.b") order correctly. CSV
+        array fields (tags, aliases, …) are split to proper arrays.
+        """
         r = _atlas().query(
             "cypher",
             """
@@ -120,10 +149,11 @@ def create_app(atlas_root: Path, project_root: Path) -> Flask:
                    d.has_sorry     AS has_sorry,
                    d.file          AS file,
                    d.line_start    AS line_start
-            ORDER BY c.target_num
             """,
         )
-        return jsonify(_rows_as_dicts(r))
+        rows = [_normalize_csv_fields(d) for d in _rows_as_dicts(r)]
+        rows.sort(key=lambda d: atlas_sort_key(str(d["atlas_number"])))
+        return jsonify(rows)
 
     @app.get("/api/decl/<path:atlas_kind>/<path:atlas_number>")
     def get_decl(atlas_kind: str, atlas_number: str):
@@ -241,7 +271,7 @@ def create_app(atlas_root: Path, project_root: Path) -> Flask:
         )
 
         return jsonify({
-            **d,
+            **_normalize_csv_fields(d),
             "uses_out": _rows_as_dicts(uses_out),
             "uses_in":  _rows_as_dicts(uses_in),
             "alternate_of": _rows_as_dicts(alt_of),

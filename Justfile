@@ -50,7 +50,7 @@ pytest:
 # Cosmic-ray mutation testing. SLOW — runs the full pytest suite once
 # per mutation. Use as a periodic / pre-release sweep, not per-commit.
 #
-# Runs inside a sibling git worktree at `../atlas-mutate` so the main
+# Runs inside a git worktree at `../.tmp/atlas-mutate` so the main
 # checkout is never live-edited (cosmic-ray rewrites the target file
 # between mutants; mid-sweep it conflicts with any normal work in the
 # main tree). The worktree is created on first `mutate-init` and kept
@@ -62,7 +62,10 @@ pytest:
 #   just mutate-report  — per-mutant verdict
 #   just mutate-rate    — overall kill rate
 #   just mutate-clean   — tear down the worktree (sweep is then gone)
-mutate-worktree := "../atlas-mutate"
+# Worktrees live under MSYW's `.tmp/` so they don't pollute the
+# workspace top-level. `.tmp/` is convention-only — it's not a git
+# ignore (MSYW isn't a git repo), just "transient working state."
+mutate-worktree := "../.tmp/atlas-mutate"
 
 mutate-setup:
     #!/usr/bin/env bash

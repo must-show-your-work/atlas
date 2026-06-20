@@ -1,6 +1,6 @@
 # cosmic-ray config — mutation testing for the atlas CLI.
 #
-# Runs inside an isolated git worktree at `../atlas-mutate` so the
+# Runs inside an isolated git worktree at `../.tmp/atlas-mutate` so the
 # main checkout is never live-edited mid-sweep (cosmic-ray repeatedly
 # rewrites the target file under test, which collides with normal
 # work otherwise). All paths below are relative to the worktree root.

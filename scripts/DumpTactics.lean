@@ -436,11 +436,13 @@ unsafe def runAll (target : String) (bpDir : String) : IO Unit := do
             "  \"" ++ nameEsc ++ "\":\"" ++ htmlEsc ++ "\""
           for t in entry.tactics do
             let tacEsc := jsonEscape t.name
+            let goalTextEsc := jsonEscape t.goalText
             moduleTactics := moduleTactics.push <|
               "  {\"decl\":\"" ++ nameEsc ++
               "\",\"tactic\":\"" ++ tacEsc ++
               "\",\"line\":" ++ toString t.line ++
-              ",\"goals\":" ++ toString t.goals ++ "}"
+              ",\"goals\":" ++ toString t.goals ++
+              ",\"goal_text\":\"" ++ goalTextEsc ++ "\"}"
         -- Only persist the cache if we actually got entries. An empty
         -- result usually means `processModuleAt` threw and bailed; if
         -- we wrote an empty cache here, the mtime check would mark it
@@ -474,12 +476,22 @@ unsafe def runAll (target : String) (bpDir : String) : IO Unit := do
 
 /-- Entry point.
     - `lake exe dumptactics` — runAll, target from `ATLAS_TARGET_MODULE`.
-      In-process loop over every module under the target. OOM-prone on
-      heavy umbrella modules (Mathlib-driven).
+      Single-process loop over every module under the target. Mathlib
+      and the consumer project import ONCE; subsequent per-module
+      elaboration reuses the loaded environment. This is the path
+      `scripts/atlas.py` uses for build-time extraction — paying the
+      mathlib import tax once instead of N times beats subprocess-per-
+      module for any corpus whose consumer source fits in a single
+      mathlib-loaded process (i.e. essentially all current targets).
+      Trade-off: a crash mid-walk wastes any work since the last
+      per-module cache write. The cache writes happen inside the
+      loop so a restart resumes from the surviving caches.
     - `lake exe dumptactics MODULE` — runOne `MODULE`, write its cache,
-      exit. Designed for `scripts/run_dumptactics.py` so each module
-      gets its own process (RAM released between modules). `MODULE` is
-      a dotted Lean module name (e.g. `Mereology.Ch5`).
+      exit. Designed for `scripts/run_dumptactics.py` (subprocess-per-
+      module orchestrator) — preserved as a fallback for corpora where
+      one mathlib-loaded process can't hold the entire consumer at
+      once. Not on the default build path. `MODULE` is a dotted Lean
+      module name (e.g. `Mereology.Ch5`).
     `ATLAS_BLUEPRINT_DIR` (default `blueprint/`) controls all output
     paths and the per-module cache. -/
 unsafe def main (args : List String) : IO Unit := do

@@ -271,6 +271,16 @@ def _cartograph_root() -> Path | None:
     return p if p.is_dir() else None
 
 
+def _shed_root() -> Path | None:
+    """Sibling-repo shed directory (the workspace-wide devshell). None if missing.
+
+    Shed's flake pins `nodejs`, so we re-enter shed's devshell when
+    npm isn't on PATH (cartograph has no flake of its own).
+    """
+    p = ATLAS_ROOT.parent / "shed"
+    return p if p.is_dir() and (p / "flake.nix").is_file() else None
+
+
 # Cargo + wasm-bindgen-cli must be on PATH. The compass devshell pins
 # them; running outside that devshell may fail.
 def _shell(cmd: list[str], cwd: Path | None = None) -> int:
@@ -465,12 +475,27 @@ def cmd_build(args: argparse.Namespace) -> int:
         print("[atlas build] wasm-bindgen failed", file=sys.stderr)
         return rc
 
-    # 5. cartograph: npm install + npm run build.
-    rc = _shell(["npm", "install"], cwd=cart)
+    # 5. cartograph: npm install + npm run build. Cartograph has no
+    # flake of its own — if npm isn't on PATH, fall back to shed's
+    # devshell, which pins nodejs.
+    def _run_npm(cmd: list[str]) -> int:
+        if _has_on_path("npm"):
+            return _shell(cmd, cwd=cart)
+        shed = _shed_root()
+        if shed is None:
+            print(
+                "[atlas build] npm not on PATH and no shed flake at "
+                f"{ATLAS_ROOT.parent / 'shed'} — can't run cartograph build.",
+                file=sys.stderr,
+            )
+            return 2
+        return _nix_shell(cmd, devshell_dir=shed, cwd=cart)
+
+    rc = _run_npm(["npm", "install"])
     if rc != 0:
         print("[atlas build] cartograph npm install failed", file=sys.stderr)
         return rc
-    rc = _shell(["npm", "run", "build"], cwd=cart)
+    rc = _run_npm(["npm", "run", "build"])
     if rc != 0:
         print("[atlas build] cartograph npm run build failed", file=sys.stderr)
         return rc

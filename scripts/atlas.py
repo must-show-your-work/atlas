@@ -259,6 +259,226 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _compass_root() -> Path | None:
+    """Sibling-repo compass directory. None if missing."""
+    p = ATLAS_ROOT.parent / "compass"
+    return p if p.is_dir() else None
+
+
+def _cartograph_root() -> Path | None:
+    """Sibling-repo cartograph directory. None if missing."""
+    p = ATLAS_ROOT.parent / "cartograph"
+    return p if p.is_dir() else None
+
+
+# Cargo + wasm-bindgen-cli must be on PATH. The compass devshell pins
+# them; running outside that devshell may fail.
+def _shell(cmd: list[str], cwd: Path | None = None) -> int:
+    """Like `run` but with cwd support."""
+    print(f"[atlas] $ {' '.join(cmd)}", file=sys.stderr)
+    return subprocess.run(cmd, cwd=cwd).returncode
+
+
+def _nix_shell(
+    cmd: list[str],
+    devshell_dir: Path,
+    cwd: Path | None = None,
+) -> int:
+    """Run a command under `nix develop <devshell_dir> -c`.
+
+    Used for the Rust toolchain (cargo, wasm-bindgen): when atlas is
+    invoked from its own devshell, cargo isn't on PATH, so we re-enter
+    the compass devshell for those stages.
+    """
+    wrapped = ["nix", "develop", str(devshell_dir), "-c", *cmd]
+    print(f"[atlas] $ (nix develop {devshell_dir}) {' '.join(cmd)}", file=sys.stderr)
+    return subprocess.run(wrapped, cwd=cwd).returncode
+
+
+import shutil as _shutil_for_which
+
+
+def _has_on_path(prog: str) -> bool:
+    return _shutil_for_which.which(prog) is not None
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    """Wipe ephemeral build/cache artifacts.
+
+    Like `make clean`: removes the JSON dumps, the .lbug, the
+    cartograph SPA build output, and the compass-wasm browser pkg
+    build artifacts. Leaves `package.json`s, `node_modules/`, and
+    `target/` untouched (those are expensive to rebuild).
+
+    Idempotent — safe to run on a fresh workspace.
+    """
+    import shutil
+    del args  # no args today
+    bp = _blueprint_dir()
+    paths_removed = 0
+
+    def _rm(p: Path) -> None:
+        nonlocal paths_removed
+        if not p.exists():
+            return
+        if p.is_dir():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+        paths_removed += 1
+        print(f"[atlas clean] removed {p}", file=sys.stderr)
+
+    # JSON dumps + .lbug under blueprint/.
+    for name in [
+        "atlas.lbug",
+        "decls.json",
+        "commentary.json",
+        "modules.json",
+        "tactics.json",
+        "markers.json",
+        "highlighted.json",
+        "highlighted-cache",
+        "graph.kuzu",
+    ]:
+        _rm(bp / name)
+
+    # Cartograph SPA build output.
+    cart = _cartograph_root()
+    if cart is not None:
+        _rm(cart / "build")
+
+    # Compass-wasm pkg-browser build artifacts (keep package.json).
+    cw = _compass_root()
+    if cw is not None:
+        pkg = cw / "crates" / "compass-wasm" / "pkg-browser"
+        if pkg.is_dir():
+            for child in pkg.iterdir():
+                if child.name == "package.json":
+                    continue
+                _rm(child)
+
+    print(f"[atlas clean] {paths_removed} paths removed", file=sys.stderr)
+    return 0
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    """Rebuild everything downstream of the Lean source.
+
+    Like `make` + `make install`: runs the full pipeline so the
+    served SPA matches the current source state. Five stages,
+    each shells out:
+
+      1. atlas dump      — Lean → JSON
+      2. atlas ingest    — JSON → atlas.lbug
+      3. compass-wasm browser build (cargo --features browser)
+      4. wasm-bindgen --target web → compass/crates/compass-wasm/pkg-browser/
+      5. cartograph: npm install + npm run build
+
+    Stages 3–5 require the sibling-repo layout (`<workspace>/{atlas,
+    compass,cartograph}`) and the compass devshell on PATH. Missing
+    siblings cause early-exit with a clear error.
+    """
+    cw = _compass_root()
+    cart = _cartograph_root()
+    if cw is None:
+        print(
+            f"[atlas build] no compass at {ATLAS_ROOT.parent / 'compass'} — "
+            "can't rebuild the wasm bridge.",
+            file=sys.stderr,
+        )
+        return 2
+    if cart is None:
+        print(
+            f"[atlas build] no cartograph at {ATLAS_ROOT.parent / 'cartograph'} — "
+            "can't rebuild the SPA.",
+            file=sys.stderr,
+        )
+        return 2
+
+    # 1. Dump.
+    dump_args = argparse.Namespace(
+        target=args.target,
+        no_tactics=args.no_tactics,
+        sha=None,
+        watch=False,
+    )
+    rc = cmd_dump(dump_args)
+    if rc != 0:
+        return rc
+
+    # 2. Ingest.
+    ingest_args = argparse.Namespace(blueprint=None)
+    rc = cmd_ingest(ingest_args)
+    if rc != 0:
+        return rc
+
+    # 3. compass-wasm browser cargo build. If cargo isn't on PATH,
+    # re-enter the compass devshell.
+    cargo_cmd = [
+        "cargo",
+        "build",
+        "-p",
+        "compass-wasm",
+        "--release",
+        "--target",
+        "wasm32-unknown-unknown",
+        "--features",
+        "browser",
+    ]
+    rc = (
+        _shell(cargo_cmd, cwd=cw)
+        if _has_on_path("cargo")
+        else _nix_shell(cargo_cmd, devshell_dir=cw, cwd=cw)
+    )
+    if rc != 0:
+        print("[atlas build] compass-wasm cargo build failed", file=sys.stderr)
+        return rc
+
+    # 4. wasm-bindgen → pkg-browser/.
+    pkg = cw / "crates" / "compass-wasm" / "pkg-browser"
+    wasm_in = cw / "target" / "wasm32-unknown-unknown" / "release" / "compass_wasm.wasm"
+    # Clean stale generated files (preserve package.json).
+    for child in list(pkg.iterdir()) if pkg.is_dir() else []:
+        if child.name == "package.json":
+            continue
+        if child.is_dir():
+            import shutil
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    pkg.mkdir(parents=True, exist_ok=True)
+    bindgen_cmd = [
+        "wasm-bindgen",
+        str(wasm_in),
+        "--out-dir",
+        str(pkg),
+        "--target",
+        "web",
+        "--typescript",
+    ]
+    rc = (
+        _shell(bindgen_cmd, cwd=cw)
+        if _has_on_path("wasm-bindgen")
+        else _nix_shell(bindgen_cmd, devshell_dir=cw, cwd=cw)
+    )
+    if rc != 0:
+        print("[atlas build] wasm-bindgen failed", file=sys.stderr)
+        return rc
+
+    # 5. cartograph: npm install + npm run build.
+    rc = _shell(["npm", "install"], cwd=cart)
+    if rc != 0:
+        print("[atlas build] cartograph npm install failed", file=sys.stderr)
+        return rc
+    rc = _shell(["npm", "run", "build"], cwd=cart)
+    if rc != 0:
+        print("[atlas build] cartograph npm run build failed", file=sys.stderr)
+        return rc
+
+    print("[atlas build] full pipeline complete.", file=sys.stderr)
+    return 0
+
+
 def cmd_import(args: argparse.Namespace) -> int:
     """Add a previously-produced dump (JSON or directory) to the kuzu DB.
 
@@ -273,8 +493,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     """Serve the cartograph SPA over HTTP.
 
     One-stop-shop: if `<blueprint>/atlas.lbug` is missing, runs
-    `atlas dump` then `atlas ingest` automatically. `--refresh`
-    forces a re-dump + re-ingest even if the .lbug exists.
+    `atlas dump` then `atlas ingest` automatically. `--refresh` is
+    the equivalent of `make clean && make && make install`: runs
+    `atlas clean` then `atlas build` (full dump + ingest + compass-wasm
+    rebuild + cartograph rebuild) before serving.
 
     Hosts the cartograph build (`<atlas_root>/../cartograph/build/`,
     override with `CARTOGRAPH_BUILD_DIR`); cartograph reads its data
@@ -290,13 +512,29 @@ def cmd_serve(args: argparse.Namespace) -> int:
     bp = _blueprint_dir()
     lbug = bp / "atlas.lbug"
 
-    need_refresh = args.refresh or not lbug.exists()
-    if need_refresh:
-        reason = "--refresh" if args.refresh else f"no atlas.lbug at {lbug}"
-        print(f"[atlas serve] refreshing dataset ({reason})", file=sys.stderr)
-
-        # Run dump (unless --no-dump is set; useful when JSON is fresh
-        # but the .lbug needs rebuilding, e.g. after a compass change).
+    if args.refresh:
+        # Full rebuild path: clean + build (dump + ingest + wasm +
+        # cartograph). Like `make clean; make; make install`.
+        print("[atlas serve] --refresh: clean + build", file=sys.stderr)
+        rc = cmd_clean(argparse.Namespace())
+        if rc != 0:
+            return rc
+        build_args = argparse.Namespace(
+            target=args.target,
+            no_tactics=args.no_tactics,
+        )
+        rc = cmd_build(build_args)
+        if rc != 0:
+            print("[atlas serve] build failed; aborting", file=sys.stderr)
+            return rc
+    elif not lbug.exists():
+        # First-run path: just dump + ingest to land a .lbug. Don't
+        # touch the cartograph build (assume it already exists from
+        # an earlier `atlas build`).
+        print(
+            f"[atlas serve] no atlas.lbug at {lbug} — running dump + ingest",
+            file=sys.stderr,
+        )
         if not args.no_dump:
             dump_args = argparse.Namespace(
                 target=args.target,
@@ -309,7 +547,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 print("[atlas serve] dump failed; aborting", file=sys.stderr)
                 return rc
 
-        # Run ingest.
         ingest_args = argparse.Namespace(blueprint=str(bp))
         rc = cmd_ingest(ingest_args)
         if rc != 0:
@@ -856,6 +1093,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_ing.add_argument("--blueprint", default=None,
                        help="blueprint dir (default: <project>/blueprint/)")
     p_ing.set_defaults(func=cmd_ingest)
+
+    # clean — wipe ephemeral artifacts.
+    p_clean = sub.add_parser(
+        "clean",
+        help="wipe ephemeral artifacts (dumps + .lbug + SPA build + wasm pkg)",
+    )
+    p_clean.set_defaults(func=cmd_clean)
+
+    # build — full pipeline (dump + ingest + compass-wasm + cartograph).
+    p_build = sub.add_parser(
+        "build",
+        help="full rebuild: dump + ingest + compass-wasm + cartograph SPA",
+    )
+    p_build.add_argument(
+        "--target", default=DEFAULT_TARGET,
+        help="Lean target (defaults to ATLAS_TARGET_MODULE)",
+    )
+    p_build.add_argument(
+        "--no-tactics", action="store_true",
+        help="skip dumptactics during the build's dump phase",
+    )
+    p_build.set_defaults(func=cmd_build)
 
     # import
     p_imp = sub.add_parser("import", help="import a dump into the kuzu DB")

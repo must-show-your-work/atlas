@@ -30,10 +30,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+import os
 ROOT = Path(__file__).resolve().parent.parent
-GEO_DIR = ROOT / "Geometry"
+# Source-tree root for discovery — defaults to `Geometry/` but
+# override via $ATLAS_DUMP_ROOT for other corpora (e.g. `Mereology`).
+GEO_DIR = ROOT / os.environ.get("ATLAS_DUMP_ROOT", "Geometry")
 CACHE_DIR = ROOT / "blueprint" / "highlighted-cache"
 BP_DIR = ROOT / "blueprint"
+# Bump in lockstep with DumpTactics.lean's `cacheVersion`. Older
+# caches with a different version are rejected (and the next dump
+# regenerates them).
+CACHE_VERSION = "v3"
 
 # Path to a shell that understands `ulimit` (a POSIX shell builtin).
 # `subprocess.run(executable=…)` defaults to `/bin/sh` which doesn't
@@ -119,7 +126,7 @@ def parse_cache(path: Path) -> tuple[list[str], list[str]]:
             sect = "tactics"
         elif sect == "version" and not saw_version:
             saw_version = True
-            version_ok = (line.strip() == "v1")
+            version_ok = (line.strip() == CACHE_VERSION)
         elif sect == "html" and line.startswith("  "):
             if version_ok:
                 html.append(line)

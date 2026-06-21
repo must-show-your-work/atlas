@@ -100,14 +100,35 @@ partial def firstTokenContent : Highlighted → Option String
   | _ => none
 
 /-- Per-occurrence record: tactic name, source line, pending goal count
-    at entry (#8). A struct rather than a tuple so destructuring stays
-    unambiguous downstream (`Nat × Nat` right-associates and the inner
-    fields would unpack as a nested pair). -/
+    at entry (#8), and the first goal's pretty-printed conclusion when
+    available (F2 — gives readers context for what the tactic faces).
+    A struct rather than a tuple so destructuring stays unambiguous
+    downstream (`Nat × Nat` right-associates and the inner fields would
+    unpack as a nested pair). -/
 structure TacticOccur where
-  name  : String
-  line  : Nat
-  goals : Nat
+  name      : String
+  line      : Nat
+  goals     : Nat
+  goalText  : String  -- empty when no goal info available
   deriving Repr, Inhabited
+
+/-- Render the first goal's headline form. SubVerso captures the
+    `ppConclusion` (when format data flowed through) — when that's
+    missing we fall back to `Highlighted.Goal.toString` over the
+    conclusion expression, then to the empty string. When the tactic
+    faces multiple goals we suffix " (+N more)" so the reader knows
+    they're seeing the head of the stack only. -/
+def goalsHeadline (goals : Array (Highlighted.Goal Highlighted)) : String :=
+  match goals[0]? with
+  | none => ""
+  | some g =>
+    let head :=
+      match g.ppConclusion with
+      | some s => s
+      | none => Highlighted.Goal.toString g
+    let rest := goals.size - 1
+    if rest == 0 then head
+    else s!"{head}  (+{rest} more)"
 
 /-- Collect `TacticOccur` rows from a `Highlighted` tree. `posToLine`
     converts the SubVerso start position into a 1-based source line. -/
@@ -118,7 +139,9 @@ partial def collectTactics
   | .tactics goals startPos _ inner =>
     let goalCount := goals.size
     let here := match firstTokenContent inner with
-      | some name => [{ name, line := posToLine startPos, goals := goalCount }]
+      | some name =>
+        [{ name, line := posToLine startPos, goals := goalCount,
+           goalText := goalsHeadline goals }]
       | none => []
     here ++ collectTactics posToLine inner
   | .span _ inner => collectTactics posToLine inner
@@ -153,9 +176,12 @@ structure DeclEntry where
 
 /-- Cache format version. Bump whenever the HTML/JSON schema or the
     `tokenClass` mapping changes — old caches with a different version
-    are treated as stale and regenerated. v2: tactic rows gain a
-    `goals` count column for mining surface #8. -/
-def cacheVersion : String := "v2"
+    are treated as stale and regenerated.
+    - v1: initial format
+    - v2: tactic rows gain a `goals` count column (mining #8)
+    - v3: tactic rows gain a `goal_text` column (F2) — first goal's
+      pretty-printed conclusion with `+N more` suffix for multi-goal. -/
+def cacheVersion : String := "v3"
 
 /-- Per-module cache directory under the active blueprint. One file
     per module; contents are pre-formatted JSON entry fragments matching
@@ -344,11 +370,13 @@ unsafe def runOne (bpDir : String) (modString : String) : IO Unit := do
         "  \"" ++ nameEsc ++ "\":\"" ++ htmlEsc ++ "\""
       for t in entry.tactics do
         let tacEsc := jsonEscape t.name
+        let goalTextEsc := jsonEscape t.goalText
         moduleTactics := moduleTactics.push <|
           "  {\"decl\":\"" ++ nameEsc ++
           "\",\"tactic\":\"" ++ tacEsc ++
           "\",\"line\":" ++ toString t.line ++
-          ",\"goals\":" ++ toString t.goals ++ "}"
+          ",\"goals\":" ++ toString t.goals ++
+          ",\"goal_text\":\"" ++ goalTextEsc ++ "\"}"
     writeCache bpDir cf moduleHtml moduleTactics
     IO.eprintln s!"[dumptactics] {mod}: wrote {moduleHtml.size} decls, {moduleTactics.size} tactics"
 

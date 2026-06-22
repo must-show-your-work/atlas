@@ -540,14 +540,27 @@ private def elabPhase3
   let sectionBinders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
     (← getScope).varDecls.map (⟨·.raw.unsetTrailing⟩)
   let n := metas.size
+  -- Need the source FileMap to convert syntax positions → 1-indexed
+  -- source lines for the per-result range fields.
+  let fileMap ← getFileMap
   for i in [:n] do
     let m := metas[i]!
+    -- Range of the original `result <num> : ty := body` clause —
+    -- captured at parse time on `m.origStx`. We then convert
+    -- `pos`/`endPos` (a String.Pos byte offset) to a 1-indexed
+    -- source line via the file map.
+    let (resStart?, resEnd?) := match m.origStx.getRange? with
+      | some r => (some (fileMap.toPosition r.start).line,
+                   some (fileMap.toPosition r.stop).line)
+      | none => (none, none)
     let subBlock : CommentaryBlock := {
       targetKind := kind, targetNum := m.subNum
       externalTarget? := none, bookPage? := none, bookEnd? := none
       displayName? := m.name?, aliasList := #[], aliasRefs := #[]
       bookPreface? := none, authorNotes? := none, tagList := #[]
       suppressed := false
+      resultLineStart? := resStart?
+      resultLineEnd?   := resEnd?
     }
     modifyEnv (atlasCommentaryExt.addEntry · subBlock)
     let prefixTacs := replacedTacs.extract 0 (indices[i]! + 1)
@@ -569,6 +582,11 @@ private def elabPhase3
   -- `alternateOf? := some (kind, prevResultSubNum)` so the dumper can
   -- emit an `alternate_of` edge.
   for alt in alternates do
+    -- Same range-capture as for results.
+    let (altStart?, altEnd?) := match alt.origStx.getRange? with
+      | some r => (some (fileMap.toPosition r.start).line,
+                   some (fileMap.toPosition r.stop).line)
+      | none => (none, none)
     let altBlock : CommentaryBlock := {
       targetKind := kind, targetNum := alt.subNum
       externalTarget? := none, bookPage? := none, bookEnd? := none
@@ -576,6 +594,8 @@ private def elabPhase3
       alternateOf? := some (kind, alt.prevResultSubNum)
       bookPreface? := none, authorNotes? := none, tagList := #[]
       suppressed := false
+      resultLineStart? := altStart?
+      resultLineEnd?   := altEnd?
     }
     modifyEnv (atlasCommentaryExt.addEntry · altBlock)
     let prefixTacs := replacedTacs.extract 0 alt.bodyIndex

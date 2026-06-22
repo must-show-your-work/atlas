@@ -352,10 +352,17 @@ def cmd_clean(args: argparse.Namespace) -> int:
     ]:
         _rm(bp / name)
 
-    # Cartograph SPA build output.
+    # Cartograph SPA build output + Vite's pre-bundle / module cache.
+    # Vite caches wasm and node-modules-shaped deps in `node_modules/.vite`
+    # aggressively; full reload doesn't always invalidate them. A stale
+    # cache here can make a freshly rebuilt compass-wasm look identical
+    # to the old one to the dev server, causing browser-side hangs on
+    # methods whose signature changed. Wipe it on `atlas clean`.
     cart = _cartograph_root()
     if cart is not None:
         _rm(cart / "build")
+        _rm(cart / "node_modules" / ".vite")
+        _rm(cart / ".svelte-kit")
 
     # Compass-wasm pkg-browser build artifacts (keep package.json).
     cw = _compass_root()

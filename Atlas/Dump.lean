@@ -128,6 +128,14 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
       let prefixes : List String := (List.range (n - 1)).map fun i =>
         (segs.take (i + 1) |> String.intercalate ".")
       "[" ++ String.intercalate "," (prefixes.map fun p => s!"\"{jsonEscape p}\"") ++ "]"
+  let resStartJson :=
+    match cb.resultLineStart? with
+    | some n => toString n
+    | none   => "null"
+  let resEndJson :=
+    match cb.resultLineEnd? with
+    | some n => toString n
+    | none   => "null"
   let tagsJson :=
     "[" ++ (cb.tagList.toList.map (fun t => s!"\"{jsonEscape t}\"")
             |> String.intercalate ",") ++ "]"
@@ -145,6 +153,8 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
     s!"\"aliases\":{aliasesJson}",
     s!"\"alias_refs\":{aliasRefsJson}",
     s!"\"alternate_of\":{alternateOfJson}",
+    s!"\"result_line_start\":{resStartJson}",
+    s!"\"result_line_end\":{resEndJson}",
     s!"\"complex_path\":{complexPathJson}",
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",

@@ -102,12 +102,16 @@ atlas theorem 5.3 :=
   tags ["test-fixture", "phase-3-demo"]
   claims := by
     result "Overlap is reflexive (5.3.a)" : ∀ x : Ind, O(x, x) := by
+      quoting (1) "Every individual overlaps itself — the witness is the individual itself."
+      idea "Pick x as its own witness; both legs of the overlap are reflexivity of ≼ (axiom 1.1)."
       intro x
       exact ⟨x, ref axiom 1.1 x, ref axiom 1.1 x⟩
     alternate := by
+      comment "Same shape as the canonical proof but with anonymous-placeholder witnesses."
       intro x
       exact ⟨x, ref axiom 1.1 _, ref axiom 1.1 _⟩
     alternate "silly: refine + show" := by
+      intuition "Demonstrates `refine` + per-goal closer style; equivalent but more verbose."
       intro x
       refine ⟨x, ?_, ?_⟩
       · exact ref axiom 1.1 x
@@ -115,9 +119,12 @@ atlas theorem 5.3 :=
     have helper : ∀ x : Ind, (x ≼ x) ∧ (x ≼ x) := fun x =>
       ⟨ref axiom 1.1 x, ref axiom 1.1 x⟩
     result "Overlap via the helper (5.3.b)" : ∀ x : Ind, O(x, x) := by
+      quoting (2) "The same overlap fact, factored through the `helper` lemma above."
+      cf "Compare 5.3.a — same statement, different proof tactic via the local helper."
       intro x
       exact ⟨x, (helper x).1, (helper x).2⟩
     alternate := by
+      caution "`have := helper x` shadows any earlier `this` — fine here because none was in scope."
       intro x
       have := helper x
       exact ⟨x, this.1, this.2⟩

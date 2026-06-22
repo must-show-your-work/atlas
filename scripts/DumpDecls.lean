@@ -372,6 +372,14 @@ def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.Comme
   let tagsJson :=
     "[" ++ (cb.tagList.toList.map (fun t => s!"\"{jsonEscape t}\"")
             |> String.intercalate ",") ++ "]"
+  let resStartJson :=
+    match cb.resultLineStart? with
+    | some n => toString n
+    | none   => "null"
+  let resEndJson :=
+    match cb.resultLineEnd? with
+    | some n => toString n
+    | none   => "null"
   let fields : Array String := #[
     s!"\"target_kind\":\"{jsonEscape cb.targetKind}\"",
     s!"\"target_num\":\"{jsonEscape cb.targetNum}\"",
@@ -383,6 +391,8 @@ def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.Comme
     s!"\"aliases\":{aliasesJson}",
     s!"\"alias_refs\":{aliasRefsJson}",
     s!"\"alternate_of\":{alternateOfJson}",
+    s!"\"result_line_start\":{resStartJson}",
+    s!"\"result_line_end\":{resEndJson}",
     s!"\"complex_path\":{complexPathJson}",
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",

@@ -87,6 +87,15 @@ structure CommentaryBlock where
   -- result; the dumper emits an `alternate_of` edge so the viewer can
   -- color-code alternates distinct from sub-results / aliases.
   alternateOf?: Option (String × String) := none
+  -- Source line range of the inner `result <num> := body` (or
+  -- `alternate := body`) clause within a multi-result `claims := by`
+  -- block. Set from the original syntax range so cartograph can
+  -- slice the proof source to JUST this sub-result's body
+  -- (`findDeclarationRanges?` on the synthesized decl reports the
+  -- OUTER theorem's whole range, which is too coarse — see F1).
+  -- None when this commentary isn't a sub-result / alternate.
+  resultLineStart? : Option Nat := none
+  resultLineEnd?   : Option Nat := none
   bookPreface?: Option String     -- book statement / intro, free-form prose
   authorNotes?: Option String     -- editorial decl-level notes
   tagList     : Array String      -- cross-cutting category tags

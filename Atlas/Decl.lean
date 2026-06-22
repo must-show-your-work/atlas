@@ -518,7 +518,10 @@ private def elabPhase3
                 not yet supported with `result`-block syntax; use section variables instead"
   let block ← buildBlockFromFields kind numStr fields
   let directTacs := tacticsOfSeq tacs.raw
-  let (metas, alternates, replacedTacs, indices) ←
+  -- `indices` was needed when sub-results inlined the prefix tactics
+  -- up to their position; with projection-from-parent that's gone,
+  -- but alternates still inline so we keep them for that loop.
+  let (metas, alternates, replacedTacs, _indices) ←
     processClaimsTactics numStr kind directTacs
   if metas.isEmpty then
     throwError "atlas decl Phase 3: `claims := by` block contains no `result` items"
@@ -538,31 +541,56 @@ private def elabPhase3
   let parentCmd ← liftMacroM <|
     expandAtlasTheorem kind numStr parentTitleStx #[] doc? conjType parentBody
   elabCommand parentCmd
-  -- Emit each sub-result as a standalone theorem that inlines the
-  -- prefix of haves + prior synthetic-result-haves, then closes with
-  -- `exact <localName>`. This is what makes Joe's design work — each
-  -- result actually sees the common-core haves the user wrote between
-  -- results in the claims block, not just visually in the InfoView.
+  -- Emit each sub-result as a standalone theorem whose body PROJECTS
+  -- from the parent's conjunction proof — `parent.1`, `parent.2.1`,
+  -- etc. — rather than re-elaborating the prefix tactics.
   --
-  -- Section vars are threaded as explicit binders on every sub-result
-  -- (extracted from the enclosing scope) so the prefix's references
-  -- to them resolve even when the result's own type doesn't mention
-  -- them. Without this, Lean's section-var autobind would skip vars
-  -- the type doesn't reference, leaving prefix `have`s with unbound
-  -- identifiers. Callers thus need to apply explicit section vars at
-  -- the call site (`ref exercise 1.2.B.b A` etc.).
+  -- Why: the older shape (re-run prefix + `exact <localName>`) caused
+  -- the user's claims-block body to be elaborated once per sub-result
+  -- AND once per alternate that includes that result in its prefix.
+  -- For N results, every tactic position inside a result body showed
+  -- N identical goal sets in the LSP InfoView. Projection-from-parent
+  -- means the prefix is elaborated exactly once (by the parent), so
+  -- the InfoView shows exactly one goal set at any cursor position.
+  --
+  -- Semantically equivalent: parent's `exact ⟨h₁, …, hₙ⟩` produces a
+  -- right-associated And-tuple; the i-th component is recoverable via
+  -- `.1` / `.2.1` / … / `.2.…2` projection. Same value, same simp
+  -- behavior, same definitional unfolding.
+  --
+  -- Section vars: sub-results take the same `sectionBinders` as
+  -- alternates do, so the parent reference inside the sub-result
+  -- body can apply EXPLICIT section vars (implicits / instances are
+  -- inferred by Lean's auto-fill). Without explicit binders, parent's
+  -- explicit args wouldn't be in scope to apply, and `parent.proj`
+  -- would fail because parent is a `∀ A, …` function not a value.
   let sectionBinders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
     (← getScope).varDecls.map (⟨·.raw.unsetTrailing⟩)
   let n := metas.size
   -- Need the source FileMap to convert syntax positions → 1-indexed
   -- source lines for the per-result range fields.
   let fileMap ← getFileMap
+  -- Identifier the sub-results project from. Matches the parent's
+  -- decl name set by `expandAtlasTheorem` above.
+  let parentIdent : Term :=
+    ⟨mkIdent (Name.mkSimple parentTitleStr)⟩
+  -- Apply each EXPLICIT section binder's idents to the parent. Skip
+  -- implicit / strict-implicit / instance binders — Lean's elaborator
+  -- auto-fills those via unification with the sub-result's expected
+  -- type. Explicit binders shape: `( ident+ (: type)? )` with idents
+  -- at position 1.
+  let parentApplied : Term ← do
+    let mut acc : Term := parentIdent
+    for b in sectionBinders do
+      if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
+        for arg in b.raw[1].getArgs do
+          if arg.isIdent then
+            acc ← `($acc $(⟨arg⟩))
+    pure acc
   for i in [:n] do
     let m := metas[i]!
     -- Range of the original `result <num> : ty := body` clause —
-    -- captured at parse time on `m.origStx`. We then convert
-    -- `pos`/`endPos` (a String.Pos byte offset) to a 1-indexed
-    -- source line via the file map.
+    -- captured at parse time on `m.origStx`.
     let (resStart?, resEnd?) := match m.origStx.getRange? with
       | some r => (some (fileMap.toPosition r.start).line,
                    some (fileMap.toPosition r.stop).line)
@@ -577,18 +605,47 @@ private def elabPhase3
       resultLineEnd?   := resEnd?
     }
     modifyEnv (atlasCommentaryExt.addEntry · subBlock)
-    let prefixTacs := replacedTacs.extract 0 (indices[i]! + 1)
-    let localIdent := mkIdent (Name.mkSimple m.subNum)
-    let subExact : TSyntax `tactic ← `(tactic| exact $localIdent:ident)
-    let subTacs := prefixTacs.push subExact
-    let subBody : Term ← liftMacroM <| do
-      let seq ← mkTacticSeq subTacs
-      `(by $seq:tacticSeq)
+    -- Projection term: walk down the right-associated And-tuple to
+    -- the i-th conjunct. For n=1 the parent IS the sub-result, no
+    -- projection. For i ∈ [0, n-2]: i `.2`s then a `.1`. For i = n-1
+    -- (last): n-1 `.2`s, no final `.1`.
+    let mut projTerm : Term := parentApplied
+    if n > 1 then
+      let dot2s := if i == n - 1 then n - 1 else i
+      for _ in [:dot2s] do
+        projTerm ← `($projTerm.2)
+      if i < n - 1 then
+        projTerm ← `($projTerm.1)
+    let subBody : Term := projTerm
     let subTitleStr := m.name?.getD m.subNum
     let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
     let subCmd ← liftMacroM <|
       expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty subBody
     elabCommand subCmd
+    -- Emit a plain Lean alias under the atlas-number form so users
+    -- can `#print «1.1.B.a»` (atlas number) in addition to the long-
+    -- form `#print «<title>»`. Atlas numbers are the primary reader-
+    -- facing identifier; the title is display sugar. No @[atlas]
+    -- attribute on the alias — the title-named decl is what compass
+    -- and CommentaryBlock track, so we'd clobber the (kind, num) →
+    -- decl mapping if we tagged both.
+    --
+    -- Skipped when title == subNum (i.e. user didn't supply a name —
+    -- title falls back to the atlas number, and the title-named decl
+    -- IS the atlas-number form already; emitting an alias would
+    -- collide).
+    if subTitleStr != m.subNum then
+      let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
+      let mut titleApplied : Term := titleIdent
+      for b in sectionBinders do
+        if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
+          for arg in b.raw[1].getArgs do
+            if arg.isIdent then
+              titleApplied ← `($titleApplied $(⟨arg⟩))
+      let aliasIdent := mkIdent (Name.mkSimple m.subNum)
+      let aliasCmd ←
+        `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+      elabCommand aliasCmd
   -- Phase 4 (#139) — emit each `alternate` as a standalone theorem.
   -- Same inline-prefix pattern as sub-results so the alternate sees the
   -- shared haves and prior results in scope. Type is inherited from
@@ -633,6 +690,22 @@ private def elabPhase3
     let altCmd ← liftMacroM <|
       expandAtlasTheorem kind alt.subNum altTitleStx sectionBinders none alt.ty altBody
     elabCommand altCmd
+    -- Mirror sub-results: emit a plain Lean alias under the atlas-
+    -- number form so `#print «5.3.a.alt1»` etc. work alongside the
+    -- title-named decl. Skipped when the alt has no name (title ==
+    -- subNum) — the title-named decl IS the atlas-number form.
+    if altTitleStr != alt.subNum then
+      let altTitleIdent : Term := ⟨mkIdent (Name.mkSimple altTitleStr)⟩
+      let mut altTitleApplied : Term := altTitleIdent
+      for b in sectionBinders do
+        if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
+          for arg in b.raw[1].getArgs do
+            if arg.isIdent then
+              altTitleApplied ← `($altTitleApplied $(⟨arg⟩))
+      let altAliasIdent := mkIdent (Name.mkSimple alt.subNum)
+      let altAliasCmd ←
+        `(theorem $altAliasIdent $sectionBinders* : $(alt.ty) := $altTitleApplied)
+      elabCommand altAliasCmd
 
 /-! ## Phase 2 elaboration (single result) -/
 

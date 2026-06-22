@@ -380,6 +380,13 @@ def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.Comme
     match cb.resultLineEnd? with
     | some n => toString n
     | none   => "null"
+  let alsoNumbersJson :=
+    let entries := cb.alsoNumbers.toList.map fun (e, n) =>
+      "{\"edition\":\"" ++ jsonEscape e ++ "\",\"number\":\"" ++ jsonEscape n ++ "\"}"
+    "[" ++ String.intercalate "," entries ++ "]"
+  let absentInJson :=
+    "[" ++ (cb.absentIn.toList.map (fun e => s!"\"{jsonEscape e}\"")
+            |> String.intercalate ",") ++ "]"
   let fields : Array String := #[
     s!"\"target_kind\":\"{jsonEscape cb.targetKind}\"",
     s!"\"target_num\":\"{jsonEscape cb.targetNum}\"",
@@ -393,6 +400,8 @@ def commentaryBlockJson (declByKindNum : String → List Name) (cb : Atlas.Comme
     s!"\"alternate_of\":{alternateOfJson}",
     s!"\"result_line_start\":{resStartJson}",
     s!"\"result_line_end\":{resEndJson}",
+    s!"\"also_numbers\":{alsoNumbersJson}",
+    s!"\"absent_in\":{absentInJson}",
     s!"\"complex_path\":{complexPathJson}",
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",
@@ -549,3 +558,35 @@ def main (args : List String) : IO Unit := do
             ++ "\n]"
   IO.FS.writeFile s!"{bpDir}/commentary.json" commentaryJson
   IO.eprintln s!"Wrote {commentaryBlocks.size} commentary blocks to {bpDir}/commentary.json"
+  -- Frontmatter (singleton; default record if no `atlas frontmatter`
+  -- block was declared in the target project).
+  let local_fms := Atlas.atlasFrontmatterExt.getState env
+  let imp_fms := markersFromImports Atlas.atlasFrontmatterExt env
+  let all_fms := local_fms ++ imp_fms
+  let fm : Atlas.Frontmatter := all_fms[0]?.getD {}
+  let editionsJsonFm :=
+    "[" ++ (fm.editions.toList.map (fun e => s!"\"{jsonEscape e}\"")
+            |> String.intercalate ",") ++ "]"
+  let editionMetasJson :=
+    let entries := fm.editionMetas.toList.map fun em =>
+      let serialsJson :=
+        "[" ++ (em.serials.toList.map (fun s => s!"\"{jsonEscape s}\"")
+                |> String.intercalate ",") ++ "]"
+      "{" ++ String.intercalate "," [
+        s!"\"name\":\"{jsonEscape em.name}\"",
+        s!"\"serials\":{serialsJson}",
+        s!"\"copyright\":\"{jsonEscape em.copyright}\"",
+        s!"\"publisher\":\"{jsonEscape em.publisher}\"",
+        s!"\"url\":\"{jsonEscape em.url}\""
+      ] ++ "}"
+    "[" ++ String.intercalate "," entries ++ "]"
+  let fmJson :=
+    "{" ++ String.intercalate "," [
+      s!"\"title\":\"{jsonEscape fm.title}\"",
+      s!"\"author\":\"{jsonEscape fm.author}\"",
+      s!"\"editions\":{editionsJsonFm}",
+      s!"\"default_edition\":\"{jsonEscape fm.defaultEdition}\"",
+      s!"\"edition_metas\":{editionMetasJson}"
+    ] ++ "}"
+  IO.FS.writeFile s!"{bpDir}/frontmatter.json" fmJson
+  IO.eprintln s!"Wrote frontmatter to {bpDir}/frontmatter.json"

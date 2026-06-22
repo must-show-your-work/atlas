@@ -39,9 +39,32 @@ namespace Mereology.Ch5
 open Atlas
 open Mereology.Ch1 Mereology.Ch2 Mereology.Ch3 Mereology.Ch4
 
+-- Project-level frontmatter for atlas viewer testing. Two artificial
+-- editions so the cartograph EditionPicker has something to switch
+-- between. See shed/EDITIONS_PLAN.md.
+atlas frontmatter
+  title  "Mereology (atlas test fixture)"
+  author "Atlas test corpus"
+  edition "1st"
+    default
+    serials [
+      "ISBN test-1st-edition"
+    ]
+    copyright "2026 Atlas test corpus"
+    publisher "MSYW Press"
+  edition "2nd"
+    serials [
+      "ISBN test-2nd-edition"
+      "DOI 10.test/atlas-2nd"
+    ]
+    copyright "2026 Atlas test corpus"
+    publisher "MSYW Press"
+    url "https://example.invalid/atlas-2nd"
+
 /-! ## §A — Downstream theorems -/
 
 atlas theorem 5.1 :=
+  also "2nd" := "5.0.1"
   name "Proper part composes left with parthood"
   preface "If x is a proper part of y and y is a part of z, then x is \
            a proper part of z (the proper-part nature is preserved \
@@ -96,6 +119,7 @@ atlas theorem 5.2 :=
 /-! ## §C — Phase 3 multi-result with intermediate haves + alternates -/
 
 atlas theorem 5.3 :=
+  also "2nd" := "5.2.A"
   name "Properties of overlap (multi-result demo)"
   preface "Demonstration of Phase 3 multi-result blocks with intermediate `have`s and per-result alternates."
   notes "Atlas test fixture, not real mereology content."
@@ -166,6 +190,7 @@ atlas theorem 5.5 :=
 /-! ## §F — All inline markers in a single proof -/
 
 atlas theorem 5.6 :=
+  absent in ["2nd"]
   name "All-markers demo"
   preface "Exercises every inline marker the atlas tactic vocabulary \
            recognizes inside a `by` block."
@@ -278,6 +303,7 @@ atlas theorem 5.10 :=
 /-! ## §K — Suppressed decl -/
 
 atlas theorem 5.11 :=
+  absent in ["1st"]
   name "Suppressed helper"
   preface "Test fixture exercising the `suppress` field — viewer should default-hide this decl."
   notes "Test fixture."

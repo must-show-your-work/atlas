@@ -177,6 +177,8 @@ private def buildBlockFromFields
   let mut nt?      : Option String := none
   let mut tagStrs  : Array String  := #[]
   let mut suppressed_ : Bool       := false
+  let mut alsoNums    : Array (String × String) := #[]
+  let mut absentEds   : Array String := #[]
   -- Top-level metadata is one-and-done: each field may appear at most
   -- once per decl, and `page` / `pages` are mutually exclusive. (Repeat
   -- markers at the proof-state level are fine — those land inside `by`.)
@@ -188,6 +190,7 @@ private def buildBlockFromFields
   let mut sawNotes    : Bool := false
   let mut sawTags     : Bool := false
   let mut sawSuppress : Bool := false
+  let mut sawAbsentIn : Bool := false
   for fld in fields do
     match fld with
     | `(atlasCommentaryField| ref $_:ident $_:atlasNumLit)
@@ -256,6 +259,15 @@ private def buildBlockFromFields
         throwErrorAt fld "atlas decl: `suppress` already set — one-and-done at the decl level"
       sawSuppress := true
       suppressed_ := true
+    | `(atlasCommentaryField| also $e:str := $n:str) =>
+      alsoNums := alsoNums.push (e.getString, n.getString)
+    | `(atlasCommentaryField| absent in [ $es,* ]) =>
+      if sawAbsentIn then
+        throwErrorAt fld
+          "atlas decl: `absent in` already set — combine all editions into one list"
+      sawAbsentIn := true
+      for ed in es.getElems do
+        absentEds := absentEds.push ed.getString
     | _ =>
       throwErrorAt fld "atlas decl: unrecognized metadata field"
   return {
@@ -271,6 +283,8 @@ private def buildBlockFromFields
     authorNotes?    := nt?
     tagList         := tagStrs
     suppressed      := suppressed_
+    alsoNumbers     := alsoNums
+    absentIn        := absentEds
   }
 
 /-! ## Phase 3 helpers -/
@@ -633,6 +647,19 @@ private def elabPhase2
     if tyGroup.getNumArgs == 0 then liftMacroM `(True)
     else pure ⟨tyGroup[1]⟩
   let block ← buildBlockFromFields kind numStr fields
+  -- Capture the source range of the `:= body` so cartograph's
+  -- single-result cartouche can slice just the proof body — without
+  -- this, `Decl.line_start` / `line_end` cover the whole `atlas
+  -- <kind> <num> := … [/]` block including the metadata clauses
+  -- above `claims := by`, which spills into the proof area.
+  let fileMap ← getFileMap
+  let (bodyStart?, bodyEnd?) := match body.raw.getRange? with
+    | some r => (some (fileMap.toPosition r.start).line,
+                 some (fileMap.toPosition r.stop).line)
+    | none => (none, none)
+  let block := { block with
+    resultLineStart? := bodyStart?
+    resultLineEnd?   := bodyEnd? }
   modifyEnv (atlasCommentaryExt.addEntry · block)
   let titleStr := block.displayName?.getD ""
   let titleStx : TSyntax `str := Syntax.mkStrLit titleStr

@@ -96,6 +96,14 @@ structure CommentaryBlock where
   -- None when this commentary isn't a sub-result / alternate.
   resultLineStart? : Option Nat := none
   resultLineEnd?   : Option Nat := none
+  -- Per-edition relabeling: `(edition, number)` pairs from `also "<E>"
+  -- := "<N>"` clauses. Single-edition projects (no `atlas frontmatter`
+  -- block) leave this empty; viewers fall back to the canonical
+  -- `targetNum`. See shed/EDITIONS_PLAN.md.
+  alsoNumbers : Array (String × String) := #[]
+  -- Editions this decl is absent in (from `absent in [...]` clauses).
+  -- Viewers grey out (or hide) rows under those editions.
+  absentIn    : Array String := #[]
   bookPreface?: Option String     -- book statement / intro, free-form prose
   authorNotes?: Option String     -- editorial decl-level notes
   tagList     : Array String      -- cross-cutting category tags
@@ -159,6 +167,14 @@ scoped syntax (name := acTags)    "tags"    "[" str,* "]"      : atlasCommentary
 -- wouldn't expect to encounter as a top-level theorem. Bare keyword:
 -- no argument needed.
 scoped syntax (name := acSuppress) "suppress" : atlasCommentaryField
+-- `also "<edition>" := "<atlas-number>"` — per-edition relabel.
+-- Multiple `also` clauses allowed (one per edition the decl appears
+-- in under a different number). See shed/EDITIONS_PLAN.md.
+scoped syntax (name := acAlso) "also" str ":=" str : atlasCommentaryField
+-- `absent in [<edition>, ...]` — this decl doesn't appear in those
+-- editions at all. One-and-done at the decl level (lists are
+-- combined explicitly to keep authorial intent visible).
+scoped syntax (name := acAbsentIn) "absent" "in" "[" str,* "]" : atlasCommentaryField
 -- Nested figure block: each `figure := by …` declares one figure with
 -- its own metadata. Multiple blocks per commentary are allowed and the
 -- viewer's flip-through widget cycles between them.
@@ -227,6 +243,8 @@ def elabAtlasCommentary : CommandElab := fun stx => do
   let mut nt?      : Option String      := none
   let mut tagStrs  : Array String       := #[]
   let mut isSuppressed : Bool            := false
+  let mut alsoNums    : Array (String × String) := #[]
+  let mut absentEds   : Array String     := #[]
   let mut pendingFigs : Array Figure := #[]
   let mut sawPage     : Bool := false
   let mut sawPages    : Bool := false
@@ -236,6 +254,7 @@ def elabAtlasCommentary : CommandElab := fun stx => do
   let mut sawNotes    : Bool := false
   let mut sawTags     : Bool := false
   let mut sawSuppress : Bool := false
+  let mut sawAbsentIn : Bool := false
   for fld in fields do
     match fld with
     | `(atlasCommentaryField| ref $_:ident $_:atlasNumLit)
@@ -297,6 +316,15 @@ def elabAtlasCommentary : CommandElab := fun stx => do
         throwErrorAt fld "atlas commentary: `suppress` already set — one-and-done at the block level"
       sawSuppress := true
       isSuppressed := true
+    | `(atlasCommentaryField| also $e:str := $n:str) =>
+      alsoNums := alsoNums.push (e.getString, n.getString)
+    | `(atlasCommentaryField| absent in [ $es,* ]) =>
+      if sawAbsentIn then
+        throwErrorAt fld
+          "atlas commentary: `absent in` already set — combine all editions into one list"
+      sawAbsentIn := true
+      for ed in es.getElems do
+        absentEds := absentEds.push ed.getString
     | `(atlasCommentaryField| figure := by $fs:atlasFigureField*) =>
       let fig ← elabFigureFields fs.raw (some ("external", resolvedName.toString)) nm?
       pendingFigs := pendingFigs.push fig
@@ -316,7 +344,9 @@ def elabAtlasCommentary : CommandElab := fun stx => do
       bookPreface?    := pref?
       authorNotes?    := nt?
       tagList         := tagStrs
-      suppressed      := isSuppressed }
+      suppressed      := isSuppressed
+      alsoNumbers     := alsoNums
+      absentIn        := absentEds }
   modifyEnv (atlasCommentaryExt.addEntry · block)
   for fig in pendingFigs do
     -- Anonymous constructor: `figure` is now a reserved scoped token

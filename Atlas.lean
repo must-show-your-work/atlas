@@ -67,5 +67,6 @@ import Atlas.Markers
 import Atlas.Figure
 import Atlas.Commentary
 import Atlas.Decl
+import Atlas.Frontmatter
 import Atlas.Refs
 import Atlas.Dump

@@ -23,6 +23,7 @@ orchestrates lake build + this exe + ingest.py.
 import Lean
 import Atlas.Basic
 import Atlas.Commentary
+import Atlas.Frontmatter
 
 open Lean
 
@@ -136,6 +137,13 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
     match cb.resultLineEnd? with
     | some n => toString n
     | none   => "null"
+  let alsoNumbersJson :=
+    let entries := cb.alsoNumbers.toList.map fun (e, n) =>
+      "{\"edition\":\"" ++ jsonEscape e ++ "\",\"number\":\"" ++ jsonEscape n ++ "\"}"
+    "[" ++ String.intercalate "," entries ++ "]"
+  let absentInJson :=
+    "[" ++ (cb.absentIn.toList.map (fun e => s!"\"{jsonEscape e}\"")
+            |> String.intercalate ",") ++ "]"
   let tagsJson :=
     "[" ++ (cb.tagList.toList.map (fun t => s!"\"{jsonEscape t}\"")
             |> String.intercalate ",") ++ "]"
@@ -155,6 +163,8 @@ def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
     s!"\"alternate_of\":{alternateOfJson}",
     s!"\"result_line_start\":{resStartJson}",
     s!"\"result_line_end\":{resEndJson}",
+    s!"\"also_numbers\":{alsoNumbersJson}",
+    s!"\"absent_in\":{absentInJson}",
     s!"\"complex_path\":{complexPathJson}",
     s!"\"preface\":{optStr cb.bookPreface?}",
     s!"\"notes\":{optStr cb.authorNotes?}",
@@ -215,5 +225,38 @@ def dumpCommentary (target : Name) : IO Unit := do
   IO.FS.createDirAll bpDir
   IO.FS.writeFile s!"{bpDir}/commentary.json" json
   IO.eprintln s!"Atlas.Dump: wrote {bpDir}/commentary.json"
+  -- Frontmatter (singleton). At most one per project; if absent, emit
+  -- a default record so downstream consumers always have something to
+  -- parse (`editions: []` signals single-edition mode).
+  let local_fms := Atlas.atlasFrontmatterExt.getState env
+  let imp_fms := markersFromImports Atlas.atlasFrontmatterExt env
+  let all_fms := local_fms ++ imp_fms
+  let fm : Atlas.Frontmatter := all_fms[0]?.getD {}
+  let editionsJson :=
+    "[" ++ (fm.editions.toList.map (fun e => s!"\"{jsonEscape e}\"")
+            |> String.intercalate ",") ++ "]"
+  let editionMetasJson :=
+    let entries := fm.editionMetas.toList.map fun em =>
+      let serialsJson :=
+        "[" ++ (em.serials.toList.map (fun s => s!"\"{jsonEscape s}\"")
+                |> String.intercalate ",") ++ "]"
+      "{" ++ String.intercalate "," [
+        s!"\"name\":\"{jsonEscape em.name}\"",
+        s!"\"serials\":{serialsJson}",
+        s!"\"copyright\":\"{jsonEscape em.copyright}\"",
+        s!"\"publisher\":\"{jsonEscape em.publisher}\"",
+        s!"\"url\":\"{jsonEscape em.url}\""
+      ] ++ "}"
+    "[" ++ String.intercalate "," entries ++ "]"
+  let fmJson :=
+    "{" ++ String.intercalate "," [
+      s!"\"title\":\"{jsonEscape fm.title}\"",
+      s!"\"author\":\"{jsonEscape fm.author}\"",
+      s!"\"editions\":{editionsJson}",
+      s!"\"default_edition\":\"{jsonEscape fm.defaultEdition}\"",
+      s!"\"edition_metas\":{editionMetasJson}"
+    ] ++ "}"
+  IO.FS.writeFile s!"{bpDir}/frontmatter.json" fmJson
+  IO.eprintln s!"Atlas.Dump: wrote {bpDir}/frontmatter.json"
 
 end Atlas.Dump

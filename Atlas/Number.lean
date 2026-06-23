@@ -126,4 +126,48 @@ def atlasNumToString (stx : Syntax) : MacroM String :=
   | some s => return s
   | none   => Macro.throwUnsupported
 
+/-! ## Custom-lexed kind identifier (bypasses Lean's tokenizer).
+
+`rawIdent` after `ref` / `via` doesn't grab kind words like `lemma` /
+`abbrev` / `theorem` / `instance`: those are command keywords registered
+by Lean core + mathlib, and the tokenizer pre-classifies them as
+keywords before `rawIdent` runs. `atlasKindLit` reads chars directly
+via the same `andthenFn`-friendly trick as `atlasNumFn` — the tokenizer
+never sees the kind word, so keyword-classification can't interfere. -/
+
+def atlasKindKind : SyntaxNodeKind := `atlasKindLit
+
+private def isAtlasKindChar (c : Char) : Bool :=
+  c.isAlphanum || c == '_'
+
+private partial def atlasKindFn : ParserFn := fun c s =>
+  let startPos := s.pos
+  if h : c.atEnd s.pos then
+    s.mkUnexpectedError "atlasKind: expected letter or '_'"
+  else
+    let firstCh := c.get' s.pos h
+    if !(firstCh.isAlpha || firstCh == '_') then
+      s.mkUnexpectedError s!"atlasKind: expected letter or '_', got '{firstCh}'"
+    else
+      let s := takeWhileFn isAtlasKindChar c s
+      mkNodeToken atlasKindKind startPos true c s
+
+def atlasKindLit : Parser :=
+  withAntiquot (mkAntiquot "atlasKindLit" atlasKindKind) {
+    fn := atlasKindFn
+    info := { firstTokens := .unknown }
+  }
+
+@[combinator_formatter atlasKindLit, expose]
+def atlasKindLit.formatter : PrettyPrinter.Formatter :=
+  PrettyPrinter.Formatter.visitAtom atlasKindKind
+
+@[combinator_parenthesizer atlasKindLit, expose]
+def atlasKindLit.parenthesizer : PrettyPrinter.Parenthesizer :=
+  PrettyPrinter.Parenthesizer.visitToken
+
+/-- Pure extraction: given an atlasKindLit-produced Syntax, return the
+kind word. -/
+def atlasKindToString? (stx : Syntax) : Option String := syntaxFirstAtom? stx
+
 end Atlas

@@ -298,6 +298,7 @@ private structure ResultMeta where
   letter? : Option Char
   name?   : Option String
   ty      : Term
+  body    : Term         -- user's `:= body` literal, pre-with_atlas_panels wrapping
   origStx : Syntax
   deriving Inhabited
 
@@ -338,13 +339,18 @@ private def letterFromIndex (n : Nat) : Char :=
   Char.ofNat (n + 'a'.toNat)
 
 /-- Extract the direct tactic children of a `tacticSeq` node. Handles
-    indented and bracketed forms; filters out separator atoms. -/
+    indented and bracketed forms; filters out separator atoms and
+    empty `null`-kind nodes (which appear between tactics as
+    line-break / separator metadata and would otherwise be mistaken
+    for real tactics by callers that count them, breaking shared-prefix
+    detection in `elabPhase3`). -/
 private def tacticsOfSeq (tacs : Syntax) : Array Syntax := Id.run do
   let inner := tacs[0]
   let listNode :=
     if inner.getKind == ``Lean.Parser.Tactic.tacticSeqBracketed then inner[1]
     else inner[0]
-  return listNode.getArgs.filter fun s => !s.isAtom
+  return listNode.getArgs.filter fun s =>
+    !s.isAtom && !(s.getKind == nullKind && s.getNumArgs == 0)
 
 /-- Walk a tacticSeq's direct children, classify each as a `result`,
     an `alternate`, or a pass-through. Returns:
@@ -475,7 +481,7 @@ private def processClaimsTactics
     }
     metas := metas.push {
       subNum := subNum, letter? := letter?, name? := name?
-      ty := ty, origStx := tac
+      ty := ty, body := body, origStx := tac
     }
   return (metas, alternates, newTacs, indices)
 
@@ -507,6 +513,17 @@ private def isBracketedBinderKind (k : SyntaxNodeKind) : Bool :=
   k == ``Lean.Parser.Term.implicitBinder ∨
   k == ``Lean.Parser.Term.strictImplicitBinder ∨
   k == ``Lean.Parser.Term.instBinder
+
+/-- True iff `stx` syntactically mentions an identifier matching `target`
+    (single-component name match). Used by `elabPhase3` to decide which
+    section binders' idents actually need to be applied at the parent's
+    use site — Lean's `variable` mechanism auto-includes only those
+    section vars that the parent's body / signature references, so
+    blindly applying every section binder ident produces "function
+    expected" errors on unused ones. -/
+private partial def syntaxMentions (stx : Syntax) (target : Lean.Name) : Bool :=
+  if stx.isIdent then stx.getId == target
+  else stx.getArgs.any (syntaxMentions · target)
 
 /-- Apply user-supplied `@[attr, …]` prefix to the main proof artifact
     via a post-hoc `attribute […] <ident>` command. Attached to the
@@ -553,21 +570,108 @@ private def elabPhase3
     processClaimsTactics numStr kind directTacs
   if metas.isEmpty then
     throwError "atlas decl Phase 3: `claims := by` block contains no `result` items"
-  -- Parent body: all transformed tactics + `exact ⟨h₁, h₂, ..., hₙ⟩`.
-  let conjIdents : TSyntaxArray `term := metas.map fun m =>
-    ⟨mkIdent (Name.mkSimple m.subNum)⟩
-  let parentExact : TSyntax `tactic ← `(tactic| exact ⟨$conjIdents,*⟩)
-  let parentTacs := replacedTacs.push parentExact
   let conjType ← liftMacroM <| buildConjType metas
-  let parentBody : Term ← liftMacroM <| do
-    let seq ← mkTacticSeq parentTacs
-    `(by $seq:tacticSeq)
-  -- Register parent in env extension and emit it.
+  -- Dispatch: does the claims block have a "shared prefix" — non-result
+  -- tactics interleaved with `result`s? If so, sub-results MUST project
+  -- from the parent's elaboration to inherit local bindings (intros,
+  -- haves) that the prefix introduced. If NOT (all tactics in
+  -- replacedTacs are synthesized haves, one per result), each sub-result
+  -- can be emitted independently with its own body — which avoids
+  -- universe-metavar leaks when sub-results have unrelated
+  -- universe-polymorphic types (projection from a single parent forces
+  -- all conjuncts to share a universe assignment, leaking unconstrained
+  -- vars at projection sites).
+  let hasSharedPrefix : Bool := replacedTacs.size > metas.size
+  -- Register parent in env extension.
   modifyEnv (atlasCommentaryExt.addEntry · block)
   let parentTitleStr := block.displayName?.getD numStr
   let parentTitleStx : TSyntax `str := Syntax.mkStrLit parentTitleStr
+  let fileMap ← getFileMap
+  let n := metas.size
+  let sectionBinders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
+    (← getScope).varDecls.map (⟨·.raw.unsetTrailing⟩)
+  let kindLit := Syntax.mkStrLit kind
+  -- Build parent body based on strategy.
+  let parentBody : Term ← liftMacroM <| do
+    if hasSharedPrefix then
+      -- Shared-prefix path: parent runs the full tactic block, results
+      -- become local haves, exact tuples them up. Sub-results below
+      -- project from this parent.
+      let conjIdents : TSyntaxArray `term := metas.map fun m =>
+        ⟨mkIdent (Name.mkSimple m.subNum)⟩
+      let parentExact : TSyntax `tactic ← `(tactic| exact ⟨$conjIdents,*⟩)
+      let parentTacs := replacedTacs.push parentExact
+      let seq ← mkTacticSeq parentTacs
+      `(by $seq:tacticSeq)
+    else
+      -- Independent path: sub-results are emitted with `sectionBinders`
+      -- explicit (so the user-supplied body's references to section
+      -- vars resolve — macro-spliced idents don't inherit the user's
+      -- variable scope, so we need the binders in the emitted decl).
+      -- Parent applies ALL explicit section binders to each sub-result
+      -- ref; implicits/instances fill via unification against the
+      -- parent's own auto-included binders.
+      let subRefs : TSyntaxArray `term ← metas.mapM fun m => do
+        let titleIdent : Term :=
+          ⟨mkIdent (Name.mkSimple (m.name?.getD m.subNum))⟩
+        let mut acc : Term := titleIdent
+        for b in sectionBinders do
+          if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
+            for arg in b.raw[1].getArgs do
+              if arg.isIdent then
+                acc ← `($acc $(⟨arg⟩))
+        pure acc
+      `(⟨$subRefs,*⟩)
+  if !hasSharedPrefix then
+    for m in metas do
+      let (resStart?, resEnd?) := match m.origStx.getRange? with
+        | some r => (some (fileMap.toPosition r.start).line,
+                     some (fileMap.toPosition r.stop).line)
+        | none => (none, none)
+      let subBlock : CommentaryBlock := {
+        targetKind := kind, targetNum := m.subNum
+        externalTarget? := none, bookPage? := none, bookEnd? := none
+        displayName? := m.name?, aliasList := #[], aliasRefs := #[]
+        bookPreface? := none, authorNotes? := none, tagList := #[]
+        suppressed := false
+        resultLineStart? := resStart?
+        resultLineEnd?   := resEnd?
+      }
+      modifyEnv (atlasCommentaryExt.addEntry · subBlock)
+      let numLit := Syntax.mkStrLit m.subNum
+      let wrappedBody : Term ← liftMacroM <| match m.body with
+        | `(by $bodyTacs:tacticSeq) =>
+            `(by with_atlas_panels $kindLit $numLit $bodyTacs)
+        | _ =>
+            `(by with_atlas_panels $kindLit $numLit exact $(m.body))
+      let subTitleStr := m.name?.getD m.subNum
+      let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
+      let subCmd ← liftMacroM <|
+        expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty wrappedBody
+      elabCommand subCmd
+      -- Atlas-number alias (e.g., «1.1.B.a») — same as the shared-
+      -- prefix branch's loop below. Skipped when the title falls back
+      -- to the atlas number (already that decl's name).
+      if subTitleStr != m.subNum then
+        let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
+        let mut titleApplied : Term := titleIdent
+        for b in sectionBinders do
+          if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
+            for arg in b.raw[1].getArgs do
+              if arg.isIdent then
+                titleApplied ← `($titleApplied $(⟨arg⟩))
+        let aliasIdent := mkIdent (Name.mkSimple m.subNum)
+        let aliasCmd ←
+          `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+        elabCommand aliasCmd
+  -- Parent: shared-prefix path uses `#[]` (parent's body is a tactic
+  -- block from the user's source with intact hygiene, so Lean's
+  -- `variable` auto-includes correctly). Independent path uses
+  -- `sectionBinders` (parent's body is term-mode with macro-spliced
+  -- references that don't inherit user variable scope).
+  let parentBinders := if hasSharedPrefix then #[] else sectionBinders
   let parentCmd ← liftMacroM <|
-    expandAtlasTheorem kind numStr parentTitleStx #[] doc? conjType parentBody
+    expandAtlasTheorem kind numStr parentTitleStx parentBinders doc? conjType parentBody
   elabCommand parentCmd
   -- User-supplied `@[…]` prefix attaches to the parent only — not to
   -- sub-results / aliases / alternates. See `applyUserAttrs` doc.
@@ -595,88 +699,71 @@ private def elabPhase3
   -- inferred by Lean's auto-fill). Without explicit binders, parent's
   -- explicit args wouldn't be in scope to apply, and `parent.proj`
   -- would fail because parent is a `∀ A, …` function not a value.
-  let sectionBinders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
-    (← getScope).varDecls.map (⟨·.raw.unsetTrailing⟩)
-  let n := metas.size
-  -- Need the source FileMap to convert syntax positions → 1-indexed
-  -- source lines for the per-result range fields.
-  let fileMap ← getFileMap
-  -- Identifier the sub-results project from. Matches the parent's
-  -- decl name set by `expandAtlasTheorem` above.
-  let parentIdent : Term :=
-    ⟨mkIdent (Name.mkSimple parentTitleStr)⟩
-  -- Apply each EXPLICIT section binder's idents to the parent. Skip
-  -- implicit / strict-implicit / instance binders — Lean's elaborator
-  -- auto-fills those via unification with the sub-result's expected
-  -- type. Explicit binders shape: `( ident+ (: type)? )` with idents
-  -- at position 1.
-  let parentApplied : Term ← do
-    let mut acc : Term := parentIdent
-    for b in sectionBinders do
-      if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
-        for arg in b.raw[1].getArgs do
-          if arg.isIdent then
-            acc ← `($acc $(⟨arg⟩))
-    pure acc
-  for i in [:n] do
-    let m := metas[i]!
-    -- Range of the original `result <num> : ty := body` clause —
-    -- captured at parse time on `m.origStx`.
-    let (resStart?, resEnd?) := match m.origStx.getRange? with
-      | some r => (some (fileMap.toPosition r.start).line,
-                   some (fileMap.toPosition r.stop).line)
-      | none => (none, none)
-    let subBlock : CommentaryBlock := {
-      targetKind := kind, targetNum := m.subNum
-      externalTarget? := none, bookPage? := none, bookEnd? := none
-      displayName? := m.name?, aliasList := #[], aliasRefs := #[]
-      bookPreface? := none, authorNotes? := none, tagList := #[]
-      suppressed := false
-      resultLineStart? := resStart?
-      resultLineEnd?   := resEnd?
-    }
-    modifyEnv (atlasCommentaryExt.addEntry · subBlock)
-    -- Projection term: walk down the right-associated And-tuple to
-    -- the i-th conjunct. For n=1 the parent IS the sub-result, no
-    -- projection. For i ∈ [0, n-2]: i `.2`s then a `.1`. For i = n-1
-    -- (last): n-1 `.2`s, no final `.1`.
-    let mut projTerm : Term := parentApplied
-    if n > 1 then
-      let dot2s := if i == n - 1 then n - 1 else i
-      for _ in [:dot2s] do
-        projTerm ← `($projTerm.2)
-      if i < n - 1 then
-        projTerm ← `($projTerm.1)
-    let subBody : Term := projTerm
-    let subTitleStr := m.name?.getD m.subNum
-    let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
-    let subCmd ← liftMacroM <|
-      expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty subBody
-    elabCommand subCmd
-    -- Emit a plain Lean alias under the atlas-number form so users
-    -- can `#print «1.1.B.a»` (atlas number) in addition to the long-
-    -- form `#print «<title>»`. Atlas numbers are the primary reader-
-    -- facing identifier; the title is display sugar. No @[atlas]
-    -- attribute on the alias — the title-named decl is what compass
-    -- and CommentaryBlock track, so we'd clobber the (kind, num) →
-    -- decl mapping if we tagged both.
-    --
-    -- Skipped when title == subNum (i.e. user didn't supply a name —
-    -- title falls back to the atlas number, and the title-named decl
-    -- IS the atlas-number form already; emitting an alias would
-    -- collide).
-    if subTitleStr != m.subNum then
-      let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
-      let mut titleApplied : Term := titleIdent
+  -- Projection-from-parent emission path. Only runs when there's a
+  -- shared prefix (non-result tactics interleaved with results); the
+  -- independent-emission path above already handled the no-prefix case
+  -- including aliases and CommentaryBlock registration for each
+  -- sub-result.
+  if hasSharedPrefix then
+    let parentIdent : Term :=
+      ⟨mkIdent (Name.mkSimple parentTitleStr)⟩
+    -- Apply each EXPLICIT section binder whose ident appears in
+    -- `conjType` (the parent's type) — Lean's `variable` mechanism
+    -- auto-includes only used section vars, so applying an unused
+    -- one would produce "function expected".
+    let parentApplied : Term ← do
+      let mut acc : Term := parentIdent
       for b in sectionBinders do
         if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
           for arg in b.raw[1].getArgs do
-            if arg.isIdent then
-              titleApplied ← `($titleApplied $(⟨arg⟩))
-      let aliasIdent := mkIdent (Name.mkSimple m.subNum)
-      let aliasCmd ←
-        `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
-      elabCommand aliasCmd
+            if arg.isIdent ∧ syntaxMentions conjType.raw arg.getId then
+              acc ← `($acc $(⟨arg⟩))
+      pure acc
+    for i in [:n] do
+      let m := metas[i]!
+      let (resStart?, resEnd?) := match m.origStx.getRange? with
+        | some r => (some (fileMap.toPosition r.start).line,
+                     some (fileMap.toPosition r.stop).line)
+        | none => (none, none)
+      let subBlock : CommentaryBlock := {
+        targetKind := kind, targetNum := m.subNum
+        externalTarget? := none, bookPage? := none, bookEnd? := none
+        displayName? := m.name?, aliasList := #[], aliasRefs := #[]
+        bookPreface? := none, authorNotes? := none, tagList := #[]
+        suppressed := false
+        resultLineStart? := resStart?
+        resultLineEnd?   := resEnd?
+      }
+      modifyEnv (atlasCommentaryExt.addEntry · subBlock)
+      -- Projection term: walk down the right-associated And-tuple to
+      -- the i-th conjunct.
+      let mut projTerm : Term := parentApplied
+      if n > 1 then
+        let dot2s := if i == n - 1 then n - 1 else i
+        for _ in [:dot2s] do
+          projTerm ← `($projTerm.2)
+        if i < n - 1 then
+          projTerm ← `($projTerm.1)
+      -- Tactic-mode body with `show` re-stating the expected type
+      -- anchors universe inference against the sub-result's type.
+      let subBody : Term ← `(by show $(m.ty); exact $projTerm)
+      let subTitleStr := m.name?.getD m.subNum
+      let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
+      let subCmd ← liftMacroM <|
+        expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty subBody
+      elabCommand subCmd
+      if subTitleStr != m.subNum then
+        let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
+        let mut titleApplied : Term := titleIdent
+        for b in sectionBinders do
+          if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
+            for arg in b.raw[1].getArgs do
+              if arg.isIdent then
+                titleApplied ← `($titleApplied $(⟨arg⟩))
+        let aliasIdent := mkIdent (Name.mkSimple m.subNum)
+        let aliasCmd ←
+          `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+        elabCommand aliasCmd
   -- Phase 4 (#139) — emit each `alternate` as a standalone theorem.
   -- Same inline-prefix pattern as sub-results so the alternate sees the
   -- shared haves and prior results in scope. Type is inherited from
@@ -728,6 +815,7 @@ private def elabPhase3
     if altTitleStr != alt.subNum then
       let altTitleIdent : Term := ⟨mkIdent (Name.mkSimple altTitleStr)⟩
       let mut altTitleApplied : Term := altTitleIdent
+      -- Apply all explicit section binders (see sub-result alias above).
       for b in sectionBinders do
         if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
           for arg in b.raw[1].getArgs do

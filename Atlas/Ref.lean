@@ -121,9 +121,14 @@ syntax:max (name := atlasRefDefinition)  "definition"  atlasNumLit : term
 -- Uniform `ref <kind> <num>` term-position form. Works for *every*
 -- atlas kind including `lemma`/`axiom`/`theorem` (which can't have bare
 -- term keywords because that would reserve those tokens and break bare
--- command parsing of `lemma X.Y {b}: T := body`). The kind is parsed as
--- `rawIdent` so any keyword-shaped name resolves.
-syntax:max (name := atlasRef) "ref" rawIdent atlasNumLit : term
+-- command parsing of `lemma X.Y {b}: T := body`). The kind is parsed
+-- via `atlasKindLit`, a char-level parser that bypasses Lean's
+-- tokenizer entirely — `rawIdent` here gets clobbered when the kind
+-- word is a registered command keyword (the tokenizer pre-classifies
+-- `lemma`/`abbrev`/etc. before `rawIdent` runs, so `rawIdent` sees
+-- whitespace + the number and reports "expected identifier"). The
+-- `andthenFn`-friendly trick from `atlasNumFn` works for kinds too.
+syntax:max (name := atlasRef) "ref" atlasKindLit atlasNumLit : term
 
 -- With-args form: `ref <kind> <num> args+`. Requires at least one arg
 -- (the `+`) so it doesn't shadow the no-args `atlasRef` syntax.
@@ -154,7 +159,7 @@ syntax:max (name := atlasRef) "ref" rawIdent atlasNumLit : term
 --       user arg binds the next non-autoParam slot.
 -- No syntactic marker required at the call site; the types decide.
 syntax:max (name := atlasRefApp)
-  "ref" rawIdent atlasNumLit (ppSpace colGt term:max)+ : term
+  "ref" atlasKindLit atlasNumLit (ppSpace colGt term:max)+ : term
 
 /-- Type-directed singleton dispatch: try no-parens (args may bind
 autoParam slots whose type unifies with the user arg), fall back to
@@ -182,8 +187,10 @@ private def elabRefAppSingleton (cand : Name) (args : Array (TSyntax `term))
 @[term_elab atlasRefApp]
 def elabAtlasRefAppTerm : Lean.Elab.Term.TermElab := fun stx expectedType? =>
   match stx with
-  | `(term| ref $k:ident $n:atlasNumLit $arg $args*) => do
-      let kind := k.getId.toString
+  | `(term| ref $k:atlasKindLit $n:atlasNumLit $arg $args*) => do
+      let kind ← match atlasKindToString? k with
+        | some s => pure s
+        | none   => Lean.Elab.throwUnsupportedSyntax
       let numStr ← match atlasNumToString? n with
         | some s => pure s
         | none   => throwError "atlas: malformed number reference"
@@ -275,8 +282,11 @@ def elabAtlasRefDefinitionTerm : Lean.Elab.Term.TermElab := fun stx expectedType
 @[term_elab atlasRef]
 def elabAtlasRefTerm : Lean.Elab.Term.TermElab := fun stx expectedType? =>
   match stx with
-  | `(term| ref $k:ident $n:atlasNumLit) =>
-      elabAtlasRefAux k.getId.toString n expectedType?
+  | `(term| ref $k:atlasKindLit $n:atlasNumLit) => do
+      let kind ← match atlasKindToString? k with
+        | some s => pure s
+        | none   => Lean.Elab.throwUnsupportedSyntax
+      elabAtlasRefAux kind n expectedType?
   | _ => Lean.Elab.throwUnsupportedSyntax
 
 end Atlas

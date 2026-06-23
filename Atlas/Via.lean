@@ -23,12 +23,12 @@ import Atlas.Ref
 
 namespace Atlas
 
-syntax:max (name := atlasVia) "via" rawIdent atlasNumLit : term
+syntax:max (name := atlasVia) "via" atlasKindLit atlasNumLit : term
 syntax:max (name := atlasViaApp)
-  "via" rawIdent atlasNumLit (ppSpace colGt term:max)+ : term
+  "via" atlasKindLit atlasNumLit (ppSpace colGt term:max)+ : term
 
 macro_rules
-  | `(via $k:ident $n:atlasNumLit)              => `(ref $k $n)
-  | `(via $k:ident $n:atlasNumLit $arg $args*)  => `(ref $k $n $arg $args*)
+  | `(via $k:atlasKindLit $n:atlasNumLit)             => `(ref $k $n)
+  | `(via $k:atlasKindLit $n:atlasNumLit $arg $args*) => `(ref $k $n $arg $args*)
 
 end Atlas

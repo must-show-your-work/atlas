@@ -109,7 +109,8 @@ parthood x y` and friends) correctly — an inline
 notations in the type position (#149). -/
 
 scoped syntax (name := atlasDecl)
-  (docComment)? "atlas" rawIdent atlasNumLit ":="
+  (docComment)? (Lean.Parser.Term.attributes)?
+  "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
     "claims" Lean.Parser.Command.optDeclSig ":=" term
     ("[/]")?  : command
@@ -121,7 +122,8 @@ scoped syntax (name := atlasDecl)
     Phase 2/3 elab path stays untouched and the parser never sees the
     "is this Phase 2 with default True body, or axiom?" ambiguity. -/
 scoped syntax (name := atlasAxiomDecl)
-  (docComment)? "atlas" rawIdent atlasNumLit ":="
+  (docComment)? (Lean.Parser.Term.attributes)?
+  "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
     "claims" Lean.Parser.Command.declSig
     ("[/]")?  : command
@@ -143,7 +145,8 @@ scoped syntax (name := atlasAxiomDecl)
     covers most instances (use a structure literal `{ field := val }`
     for fields-form). -/
 scoped syntax (name := atlasWhereDecl)
-  (docComment)? "atlas" rawIdent atlasNumLit ":="
+  (docComment)? (Lean.Parser.Term.attributes)?
+  "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
     "claims" Lean.Parser.Command.optDeclSig
       (Lean.Parser.Command.«extends»)?
@@ -153,7 +156,8 @@ scoped syntax (name := atlasWhereDecl)
 /-- Inductive variant (#145). Body is `: T where (| ctor)*`. Kind must
     be `inductive`. -/
 scoped syntax (name := atlasInductiveDecl)
-  (docComment)? "atlas" rawIdent atlasNumLit ":="
+  (docComment)? (Lean.Parser.Term.attributes)?
+  "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
     "claims" (ppSpace bracketedBinder)*
       (":" term)?
@@ -504,11 +508,35 @@ private def isBracketedBinderKind (k : SyntaxNodeKind) : Bool :=
   k == ``Lean.Parser.Term.strictImplicitBinder ∨
   k == ``Lean.Parser.Term.instBinder
 
+/-- Apply user-supplied `@[attr, …]` prefix to the main proof artifact
+    via a post-hoc `attribute […] <ident>` command. Attached to the
+    MAIN decl only (Phase 2 single decl, or Phase 3 parent conjunction);
+    Phase 3 sub-results, atlas-number aliases, and alternates are
+    projections from the parent and don't get the user attrs.
+
+    Post-hoc rather than splicing into the same `@[…]` block as the
+    `@[atlas …]` marker: Lean's declModifiers allows only ONE
+    `attributes` block per decl, so merging would require SepArray
+    surgery. The post-hoc form is semantically equivalent — attributes
+    take effect when the command runs. -/
+private def applyUserAttrs
+    (attrs? : Option Syntax) (declName : Name) : CommandElabM Unit := do
+  let some attrs := attrs? | return
+  -- `Lean.Parser.Term.attributes` node layout:
+  --   [0] "@["  [1] sepArray of `attrInstance`  [2] "]"
+  let attrInsts : Array (TSyntax ``Lean.Parser.Term.attrInstance) :=
+    attrs[1].getSepArgs.map fun s => ⟨s⟩
+  if attrInsts.isEmpty then return
+  let ident := mkIdent declName
+  let cmd ← liftMacroM <| `(attribute [$attrInsts,*] $ident)
+  elabCommand cmd
+
 /-! ## Phase 3 elaboration -/
 
 private def elabPhase3
     (kind numStr : String)
     (doc? : Option (TSyntax ``Lean.Parser.Command.docComment))
+    (attrs? : Option Syntax)
     (fields : Array Syntax)
     (binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder)
     (tacs : TSyntax ``Lean.Parser.Tactic.tacticSeq)
@@ -541,6 +569,9 @@ private def elabPhase3
   let parentCmd ← liftMacroM <|
     expandAtlasTheorem kind numStr parentTitleStx #[] doc? conjType parentBody
   elabCommand parentCmd
+  -- User-supplied `@[…]` prefix attaches to the parent only — not to
+  -- sub-results / aliases / alternates. See `applyUserAttrs` doc.
+  applyUserAttrs attrs? (Name.mkSimple parentTitleStr)
   -- Emit each sub-result as a standalone theorem whose body PROJECTS
   -- from the parent's conjunction proof — `parent.1`, `parent.2.1`,
   -- etc. — rather than re-elaborating the prefix tactics.
@@ -712,6 +743,7 @@ private def elabPhase3
 private def elabPhase2
     (kind numStr : String)
     (doc? : Option (TSyntax ``Lean.Parser.Command.docComment))
+    (attrs? : Option Syntax)
     (fields : Array Syntax)
     (binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder)
     (tyGroup : Syntax) (body : Term)
@@ -755,6 +787,11 @@ private def elabPhase2
     else
       expandAtlasTheorem kind numStr titleStx binders doc? ty bodyWrapped
   elabCommand cmd
+  -- User-supplied `@[…]` prefix attaches to the single Phase 2 decl.
+  -- For empty titleStr (no `name` field), we still attach — the decl
+  -- exists under the empty-string ident `«»`, which is what the user
+  -- gets if they ask for attrs without a name (their problem to fix).
+  applyUserAttrs attrs? (Name.mkSimple titleStr)
 
 /-! ## Top-level elaborator -/
 
@@ -763,20 +800,23 @@ def elabAtlasDecl : CommandElab := fun stx => do
   let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
     let s := stx[0]
     if s.getNumArgs == 0 then none else some ⟨s[0]⟩
-  let kind := stx[2].getId.toString
-  let numStr ← match atlasNumToString? stx[3] with
+  let attrs? : Option Syntax :=
+    let s := stx[1]
+    if s.getNumArgs == 0 then none else some s[0]
+  let kind := stx[3].getId.toString
+  let numStr ← match atlasNumToString? stx[4] with
     | some s => pure s
-    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
+    | none   => throwErrorAt stx[4] "atlas decl: malformed number"
   if kind == "axiom" then
-    throwErrorAt stx[2]
+    throwErrorAt stx[3]
       "atlas axiom: this form requires `claims : T` (no `:= body`); \
        drop the `:= ...` arm."
-  let fields  := stx[5].getArgs
+  let fields  := stx[6].getArgs
   -- Layout under `Lean.Parser.Command.optDeclSig`:
-  --   stx[7][0]    = null node containing `(binderIdent | bracketedBinder)*`
-  --   stx[7][1]    = optType (null node wrapping optional typeSpec)
-  --   stx[7][1][0] = typeSpec = `:` + term  (only when typeSpec is present)
-  let sigNode    := stx[7]
+  --   stx[8][0]    = null node containing `(binderIdent | bracketedBinder)*`
+  --   stx[8][1]    = optType (null node wrapping optional typeSpec)
+  --   stx[8][1][0] = typeSpec = `:` + term  (only when typeSpec is present)
+  let sigNode    := stx[8]
   let binderArgs := sigNode[0].getArgs
   let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
     binderArgs.filterMap fun s =>
@@ -785,7 +825,7 @@ def elabAtlasDecl : CommandElab := fun stx => do
     if !isBracketedBinderKind s.getKind then
       throwErrorAt s
         "atlas decl: bare-ident binders not yet supported on `claims`; wrap as `(x : T)`"
-  let body : Term := ⟨stx[9]⟩
+  let body : Term := ⟨stx[10]⟩
   let optType := sigNode[1]
   let tyGroup := if optType.getNumArgs == 0 then Syntax.missing else optType[0]
   -- Phase 3 detection: body is `by <tacs>` and contains ≥ 1 `result` node.
@@ -803,9 +843,9 @@ def elabAtlasDecl : CommandElab := fun stx => do
       match body with
       | `(by $t:tacticSeq) => pure t
       | _ => throwError "atlas decl Phase 3: unreachable — body is not `by …`"
-    elabPhase3 kind numStr doc? fields binders tacs
+    elabPhase3 kind numStr doc? attrs? fields binders tacs
   else
-    elabPhase2 kind numStr doc? fields binders tyGroup body
+    elabPhase2 kind numStr doc? attrs? fields binders tyGroup body
 
 /-! ## `where`-body elaboration: class / structure / instance (#144 / #145) -/
 
@@ -814,26 +854,29 @@ def elabAtlasWhereDecl : CommandElab := fun stx => do
   let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
     let s := stx[0]
     if s.getNumArgs == 0 then none else some ⟨s[0]⟩
-  let kind := stx[2].getId.toString
-  let numStr ← match atlasNumToString? stx[3] with
+  let attrs? : Option Syntax :=
+    let s := stx[1]
+    if s.getNumArgs == 0 then none else some s[0]
+  let kind := stx[3].getId.toString
+  let numStr ← match atlasNumToString? stx[4] with
     | some s => pure s
-    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
+    | none   => throwErrorAt stx[4] "atlas decl: malformed number"
   unless kind == "class" ∨ kind == "structure" do
-    throwErrorAt stx[2]
+    throwErrorAt stx[3]
       s!"atlas {kind}: the `where`-body form is reserved for \
          `class` / `structure`; for `instance` use `:= body` form with \
          a structure literal; theorem-flavored / `def` kinds use \
          `:= body` form."
-  let fields  := stx[5].getArgs
-  -- Layout (after #146 / optDeclSig switch):
-  --   stx[7]  = `Lean.Parser.Command.optDeclSig` — binders + optional type
-  --   stx[8]  = `(extends)?` — null-kind node with 0 or 1 children
-  --   stx[10] = structFields
-  let sigStx      : TSyntax ``Lean.Parser.Command.optDeclSig := ⟨stx[7]⟩
-  let extOptNode  := stx[8]
+  let fields  := stx[6].getArgs
+  -- Layout (after #146 / optDeclSig switch, +1 for attrs slot):
+  --   stx[8]  = `Lean.Parser.Command.optDeclSig` — binders + optional type
+  --   stx[9]  = `(extends)?` — null-kind node with 0 or 1 children
+  --   stx[11] = structFields
+  let sigStx      : TSyntax ``Lean.Parser.Command.optDeclSig := ⟨stx[8]⟩
+  let extOptNode  := stx[9]
   let extOpt?     : Option (TSyntax ``Lean.Parser.Command.«extends») :=
     if extOptNode.getNumArgs == 0 then none else some ⟨extOptNode[0]⟩
-  let whereFields : TSyntax ``Lean.Parser.Command.structFields := ⟨stx[10]⟩
+  let whereFields : TSyntax ``Lean.Parser.Command.structFields := ⟨stx[11]⟩
   let block ← buildBlockFromFields kind numStr fields
   modifyEnv (atlasCommentaryExt.addEntry · block)
   let titleStr := block.displayName?.getD numStr
@@ -849,6 +892,8 @@ def elabAtlasWhereDecl : CommandElab := fun stx => do
       `(@[atlas $kindLit $numLit $titleStx]
         structure $ident:ident $sigStx:optDeclSig $[$extOpt?]? where $whereFields:structFields)
   elabCommand cmd
+  -- User-supplied `@[…]` prefix attaches to the class/structure.
+  applyUserAttrs attrs? (Name.mkSimple titleStr)
 
 /-! ## Inductive elaboration (#145) -/
 
@@ -857,19 +902,22 @@ def elabAtlasInductiveDecl : CommandElab := fun stx => do
   let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
     let s := stx[0]
     if s.getNumArgs == 0 then none else some ⟨s[0]⟩
-  let kind := stx[2].getId.toString
-  let numStr ← match atlasNumToString? stx[3] with
+  let attrs? : Option Syntax :=
+    let s := stx[1]
+    if s.getNumArgs == 0 then none else some s[0]
+  let kind := stx[3].getId.toString
+  let numStr ← match atlasNumToString? stx[4] with
     | some s => pure s
-    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
+    | none   => throwErrorAt stx[4] "atlas decl: malformed number"
   unless kind == "inductive" do
-    throwErrorAt stx[2]
+    throwErrorAt stx[3]
       s!"atlas {kind}: the `where … | ctor …` form is reserved for `inductive`"
-  let fields  := stx[5].getArgs
+  let fields  := stx[6].getArgs
   let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
-    stx[7].getArgs.map fun s => ⟨s⟩
-  let tyNode  := stx[8]
+    stx[8].getArgs.map fun s => ⟨s⟩
+  let tyNode  := stx[9]
   let ctors   : Array (TSyntax ``Lean.Parser.Command.ctor) :=
-    stx[10].getArgs.map fun s => ⟨s⟩
+    stx[11].getArgs.map fun s => ⟨s⟩
   let block ← buildBlockFromFields kind numStr fields
   modifyEnv (atlasCommentaryExt.addEntry · block)
   let titleStr := block.displayName?.getD numStr
@@ -886,6 +934,7 @@ def elabAtlasInductiveDecl : CommandElab := fun stx => do
       `(@[atlas $kindLit $numLit $titleStx]
         inductive $ident:ident $binders:bracketedBinder* : $tyStx where $[$ctors:ctor]*)
   elabCommand cmd
+  applyUserAttrs attrs? (Name.mkSimple titleStr)
 
 /-! ## `atlas axiom` elaboration (#143)
 
@@ -899,19 +948,22 @@ def elabAtlasAxiomDecl : CommandElab := fun stx => do
   let doc? : Option (TSyntax ``Lean.Parser.Command.docComment) :=
     let s := stx[0]
     if s.getNumArgs == 0 then none else some ⟨s[0]⟩
-  let kind := stx[2].getId.toString
-  let numStr ← match atlasNumToString? stx[3] with
+  let attrs? : Option Syntax :=
+    let s := stx[1]
+    if s.getNumArgs == 0 then none else some s[0]
+  let kind := stx[3].getId.toString
+  let numStr ← match atlasNumToString? stx[4] with
     | some s => pure s
-    | none   => throwErrorAt stx[3] "atlas decl: malformed number"
+    | none   => throwErrorAt stx[4] "atlas decl: malformed number"
   if kind != "axiom" then
-    throwErrorAt stx[2]
+    throwErrorAt stx[3]
       s!"atlas {kind}: this form (no `:= body`) is reserved for `atlas axiom`; \
          add a `:= body` arm or change the kind to `axiom`"
-  let fields  := stx[5].getArgs
-  -- Layout under `Lean.Parser.Command.declSig`:
-  --   stx[7][0]    = null node containing `(binderIdent | bracketedBinder)*`
-  --   stx[7][1]    = typeSpec = `:` + term (REQUIRED)
-  let sigNode    := stx[7]
+  let fields  := stx[6].getArgs
+  -- Layout under `Lean.Parser.Command.declSig` (+1 for attrs slot):
+  --   stx[8][0]    = null node containing `(binderIdent | bracketedBinder)*`
+  --   stx[8][1]    = typeSpec = `:` + term (REQUIRED)
+  let sigNode    := stx[8]
   let binderArgs := sigNode[0].getArgs
   let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
     binderArgs.filterMap fun s =>
@@ -928,5 +980,6 @@ def elabAtlasAxiomDecl : CommandElab := fun stx => do
   let cmd ← liftMacroM <|
     expandAtlasAxiom kind numStr titleStx binders doc? ty
   elabCommand cmd
+  applyUserAttrs attrs? (Name.mkSimple titleStr)
 
 end Atlas

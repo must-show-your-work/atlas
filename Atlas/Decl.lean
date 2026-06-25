@@ -174,35 +174,57 @@ scoped syntax (name := atlasInductiveDecl)
     like `Functor.Full`. The alias is just an `inline` def — it preserves
     the canonical decl's identity while giving callers a clean handle. -/
 scoped syntax (name := atlasAlias)
-  "atlas" "alias" atlasKindLit atlasNumLit " => " ident : command
+  "atlas" "alias" (atlasKindLit)? atlasNumLit " => " ident : command
+
+/-- Search every kind for decls tagged with `number`. Returns
+    `(kind, name)` pairs — used when `atlas alias` is invoked without
+    an explicit kind word. -/
+private def atlasLookupAnyKind (env : Environment) (number : String) :
+    List (String × Name) :=
+  let state := atlasExt.getState env
+  let suffix := "/" ++ number
+  state.byKindNumber.toList.foldl (init := []) fun acc (key, names) =>
+    if key.endsWith suffix then
+      let kind := key.dropRight suffix.length
+      acc ++ names.map (fun n => (kind, n))
+    else acc
 
 @[command_elab atlasAlias]
 def elabAtlasAlias : CommandElab := fun stx => do
-  let kindStr ← match atlasKindToString? stx[2] with
-    | some s => pure s
-    | none   => throwErrorAt stx[2] "atlas alias: malformed kind"
+  -- Layout: [0] "atlas" [1] "alias" [2] (atlasKindLit)? [3] atlasNumLit
+  --         [4] "=>" [5] ident
+  let kindNode := stx[2]
+  let kindOpt : Option String ← if kindNode.getNumArgs == 0 then pure none
+                                else match atlasKindToString? kindNode[0] with
+                                     | some s => pure (some s)
+                                     | none   => throwErrorAt kindNode "atlas alias: malformed kind"
   let numStr ← match atlasNumToString? stx[3] with
     | some s => pure s
     | none   => throwErrorAt stx[3] "atlas alias: malformed number"
   let target : Ident := ⟨stx[5]⟩
   let env ← getEnv
-  match atlasLookupByNumber env kindStr numStr with
+  -- Pick candidates by kind+num if kind given, or by num across all
+  -- kinds otherwise. Either way the alias resolves only when there's
+  -- exactly one match.
+  let candidates : List (String × Name) := match kindOpt with
+    | some k => (atlasLookupByNumber env k numStr).map (k, ·)
+    | none   => atlasLookupAnyKind env numStr
+  match candidates with
   | [] =>
-    throwError s!"atlas alias: no {kindStr} tagged `{numStr}` found"
-  | [sourceName] =>
+    let kindDesc := kindOpt.getD "<any-kind>"
+    throwError s!"atlas alias: no {kindDesc} tagged `{numStr}` found"
+  | [(kind, sourceName)] =>
     let sourceIdent := mkIdent sourceName
     let cmd ← `(@[inline] def $target := $sourceIdent)
     elabCommand cmd
-    -- Record the alias edge in the graph extension so the dump
-    -- pipeline can merge it into the source decl's effective aliasList.
     let edge : AliasEdge := {
-      sourceKind := kindStr
+      sourceKind := kind
       sourceNum := numStr
       targetName := target.getId
     }
     modifyEnv (atlasAliasExt.addEntry · edge)
-  | candidates =>
-    throwError s!"atlas alias: ambiguous — multiple {kindStr} decls tagged `{numStr}`: {candidates}"
+  | _ =>
+    throwError s!"atlas alias: ambiguous — multiple decls tagged `{numStr}`: {candidates}"
 
 /-! ## Metadata-field processing (shared by Phase 2 and Phase 3) -/
 

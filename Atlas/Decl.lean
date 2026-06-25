@@ -56,7 +56,8 @@ happens in `elabAtlasDecl` when it walks the claims block at command
 level. -/
 
 scoped syntax (name := atlasResultTac)
-  "result" (ppSpace atlasNumLit)? (ppSpace str)? " : " term " := " term : tactic
+  "result" (ppSpace atlasNumLit)? (ppSpace str)?
+    (ppSpace bracketedBinder)* " : " term " := " term : tactic
 
 @[tactic atlasResultTac]
 def elabAtlasResultStub : Lean.Elab.Tactic.Tactic := fun _ =>
@@ -297,6 +298,7 @@ private structure ResultMeta where
   subNum  : String
   letter? : Option Char
   name?   : Option String
+  binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder
   ty      : Term
   body    : Term         -- user's `:= body` literal, pre-with_atlas_panels wrapping
   origStx : Syntax
@@ -337,6 +339,14 @@ private def parseLetterSuffix? (parent explicit : String) : Option Char :=
 
 private def letterFromIndex (n : Nat) : Char :=
   Char.ofNat (n + 'a'.toNat)
+
+/-- A binder produced by `optDeclSig`/`declSig` is a bracketedBinder
+    alt — one of the four concrete kinds below. -/
+private def isBracketedBinderKind (k : SyntaxNodeKind) : Bool :=
+  k == ``Lean.Parser.Term.explicitBinder ∨
+  k == ``Lean.Parser.Term.implicitBinder ∨
+  k == ``Lean.Parser.Term.strictImplicitBinder ∨
+  k == ``Lean.Parser.Term.instBinder
 
 /-- Extract the direct tactic children of a `tacticSeq` node. Handles
     indented and bracketed forms; filters out separator atoms and
@@ -421,11 +431,16 @@ private def processClaimsTactics
     if tac.getKind != ``atlasResultTac then
       newTacs := newTacs.push ⟨tac⟩
       continue
-    -- Layout: [0] "result" [1] (atlasNumLit)? [2] (str)? [3] ":" [4] type [5] ":=" [6] body
+    -- Layout: [0] "result" [1] (atlasNumLit)? [2] (str)? [3] (bracketedBinder)*
+    --         [4] ":" [5] type [6] ":=" [7] body
     let numNode  := tac[1]
     let nameNode := tac[2]
-    let ty   : Term := ⟨tac[4]⟩
-    let body : Term := ⟨tac[6]⟩
+    let binderNode := tac[3]
+    let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
+      binderNode.getArgs.filterMap fun s =>
+        if isBracketedBinderKind s.getKind then some ⟨s⟩ else none
+    let ty   : Term := ⟨tac[5]⟩
+    let body : Term := ⟨tac[7]⟩
     let mkAuto : Nat → String × Option Char := fun n =>
       let l := letterFromIndex n
       (s!"{parentNum}.{l}", some l)
@@ -481,17 +496,24 @@ private def processClaimsTactics
     }
     metas := metas.push {
       subNum := subNum, letter? := letter?, name? := name?
-      ty := ty, body := body, origStx := tac
+      binders := binders, ty := ty, body := body, origStx := tac
     }
   return (metas, alternates, newTacs, indices)
+
+/-- ∀-close `ty` over `binders`. Empty binders → `ty` unchanged. -/
+private def closeOverBinders
+    (binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder)
+    (ty : Term) : MacroM Term := do
+  if binders.isEmpty then pure ty
+  else `(∀ $binders:bracketedBinder*, $ty)
 
 /-- Right-associated parent type aggregating sub-result types.
     For Prop-valued kinds (theorem / lemma / exercise / ...): conjunction
     `T_1 ∧ T_2 ∧ ... ∧ T_n` (or `True` for empty).
     For Type-valued kinds (definition / abbrev): product `T_1 × T_2 × ...`
-    (or `Unit` for empty). The anonymous `⟨_,_,…⟩` constructor on both
-    `And` and `Prod` is right-associated, so projection logic is uniform
-    across kinds. -/
+    (or `Unit` for empty). Each `T_i` is ∀-closed over its per-result
+    binders so that result references in the parent's body resolve to
+    fully-quantified sub-result decls. -/
 private def buildParentType
     (kind : String) (metas : Array ResultMeta) : MacroM Term := do
   let isType := isDefKindV2 kind ∨ isAbbrevKindV2 kind
@@ -499,10 +521,10 @@ private def buildParentType
     if isType then `(Unit) else `(True)
   else
     let n := metas.size
-    let mut acc : Term := metas[n - 1]!.ty
+    let mut acc : Term ← closeOverBinders metas[n - 1]!.binders metas[n - 1]!.ty
     for i in [1:n] do
       let j := n - 1 - i
-      let ty := metas[j]!.ty
+      let ty ← closeOverBinders metas[j]!.binders metas[j]!.ty
       if isType then
         acc ← `($ty × $acc)
       else
@@ -514,17 +536,7 @@ private def mkTacticSeq (tacs : Array (TSyntax `tactic))
     : MacroM (TSyntax ``Lean.Parser.Tactic.tacticSeq) :=
   `(tacticSeq| $[$tacs]*)
 
-/-- A binder produced by `optDeclSig`/`declSig` is a bracketedBinder
-    alt — one of the four concrete kinds below. (The `bracketedBinder`
-    name itself is the alt/parser name, not a node kind.) Bare
-    `binderIdent` (ident or hole) is the fifth option, which atlas
-    doesn't (yet) support — the `expandAtlas*` helpers expect actual
-    `bracketedBinder`s. -/
-private def isBracketedBinderKind (k : SyntaxNodeKind) : Bool :=
-  k == ``Lean.Parser.Term.explicitBinder ∨
-  k == ``Lean.Parser.Term.implicitBinder ∨
-  k == ``Lean.Parser.Term.strictImplicitBinder ∨
-  k == ``Lean.Parser.Term.instBinder
+-- (moved to before processClaimsTactics; this section now empty)
 
 /-- True iff `stx` syntactically mentions an identifier matching `target`
     (single-component name match). Used by `elabPhase3` to decide which
@@ -667,13 +679,18 @@ private def elabPhase3
             `(by with_atlas_panels $kindLit $numLit exact $(m.body))
       let subTitleStr := m.name?.getD m.subNum
       let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
+      -- Combine section binders (auto-included from `variable`) with
+      -- the per-result binders the user wrote on the `result` line.
+      -- Per-result binders go LAST so the result's type can reference
+      -- them; section vars they depend on come first.
+      let subAllBinders := sectionBinders ++ m.binders
       let subCmd ← liftMacroM <|
         if isDefKindV2 kind then
-          expandAtlasDef kind m.subNum subTitleStx sectionBinders none m.ty wrappedBody
+          expandAtlasDef kind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
         else if isAbbrevKindV2 kind then
-          expandAtlasAbbrev kind m.subNum subTitleStx sectionBinders none m.ty wrappedBody
+          expandAtlasAbbrev kind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
         else
-          expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty wrappedBody
+          expandAtlasTheorem kind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
       elabCommand subCmd
       -- Atlas-number alias (e.g., «1.1.B.a») — same as the shared-
       -- prefix branch's loop below. Skipped when the title falls back
@@ -686,12 +703,18 @@ private def elabPhase3
             for arg in b.raw[1].getArgs do
               if arg.isIdent then
                 titleApplied ← `($titleApplied $(⟨arg⟩))
+        -- Apply per-result binders' explicit args too.
+        for b in m.binders do
+          if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
+            for arg in b.raw[1].getArgs do
+              if arg.isIdent then
+                titleApplied ← `($titleApplied $(⟨arg⟩))
         let aliasIdent := mkIdent (Name.mkSimple m.subNum)
         let aliasCmd ←
           if isDefKindV2 kind ∨ isAbbrevKindV2 kind then
-            `(def $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+            `(def $aliasIdent $subAllBinders* : $(m.ty) := $titleApplied)
           else
-            `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+            `(theorem $aliasIdent $subAllBinders* : $(m.ty) := $titleApplied)
         elabCommand aliasCmd
   -- Parent: shared-prefix path uses `#[]` (parent's body is a tactic
   -- block from the user's source with intact hygiene, so Lean's

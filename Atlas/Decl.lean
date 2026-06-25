@@ -485,16 +485,28 @@ private def processClaimsTactics
     }
   return (metas, alternates, newTacs, indices)
 
-/-- Right-associated conjunction `T_1 ∧ T_2 ∧ ... ∧ T_n`. -/
-private def buildConjType (metas : Array ResultMeta) : MacroM Term := do
-  if metas.isEmpty then `(True)
+/-- Right-associated parent type aggregating sub-result types.
+    For Prop-valued kinds (theorem / lemma / exercise / ...): conjunction
+    `T_1 ∧ T_2 ∧ ... ∧ T_n` (or `True` for empty).
+    For Type-valued kinds (definition / abbrev): product `T_1 × T_2 × ...`
+    (or `Unit` for empty). The anonymous `⟨_,_,…⟩` constructor on both
+    `And` and `Prod` is right-associated, so projection logic is uniform
+    across kinds. -/
+private def buildParentType
+    (kind : String) (metas : Array ResultMeta) : MacroM Term := do
+  let isType := isDefKindV2 kind ∨ isAbbrevKindV2 kind
+  if metas.isEmpty then
+    if isType then `(Unit) else `(True)
   else
     let n := metas.size
     let mut acc : Term := metas[n - 1]!.ty
     for i in [1:n] do
       let j := n - 1 - i
       let ty := metas[j]!.ty
-      acc ← `($ty ∧ $acc)
+      if isType then
+        acc ← `($ty × $acc)
+      else
+        acc ← `($ty ∧ $acc)
     return acc
 
 /-- Build a `tacticSeq` from an array of tactic syntaxes. -/
@@ -570,7 +582,7 @@ private def elabPhase3
     processClaimsTactics numStr kind directTacs
   if metas.isEmpty then
     throwError "atlas decl Phase 3: `claims := by` block contains no `result` items"
-  let conjType ← liftMacroM <| buildConjType metas
+  let conjType ← liftMacroM <| buildParentType kind metas
   -- Dispatch: does the claims block have a "shared prefix" — non-result
   -- tactics interleaved with `result`s? If so, sub-results MUST project
   -- from the parent's elaboration to inherit local bindings (intros,
@@ -599,7 +611,11 @@ private def elabPhase3
       -- project from this parent.
       let conjIdents : TSyntaxArray `term := metas.map fun m =>
         ⟨mkIdent (Name.mkSimple m.subNum)⟩
-      let parentExact : TSyntax `tactic ← `(tactic| exact ⟨$conjIdents,*⟩)
+      let parentExact : TSyntax `tactic ←
+        if n == 1 then
+          `(tactic| exact $(conjIdents[0]!))
+        else
+          `(tactic| exact ⟨$conjIdents,*⟩)
       let parentTacs := replacedTacs.push parentExact
       let seq ← mkTacticSeq parentTacs
       `(by $seq:tacticSeq)
@@ -621,7 +637,12 @@ private def elabPhase3
               if arg.isIdent then
                 acc ← `($acc $(⟨arg⟩))
         pure acc
-      `(⟨$subRefs,*⟩)
+      -- Singleton: parent body is just the sub-ref (parent type = T_1,
+      -- no Prod/And wrap). Multi: anonymous constructor over the refs.
+      if n == 1 then
+        pure subRefs[0]!
+      else
+        `(⟨$subRefs,*⟩)
   if !hasSharedPrefix then
     for m in metas do
       let (resStart?, resEnd?) := match m.origStx.getRange? with
@@ -647,7 +668,12 @@ private def elabPhase3
       let subTitleStr := m.name?.getD m.subNum
       let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
       let subCmd ← liftMacroM <|
-        expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty wrappedBody
+        if isDefKindV2 kind then
+          expandAtlasDef kind m.subNum subTitleStx sectionBinders none m.ty wrappedBody
+        else if isAbbrevKindV2 kind then
+          expandAtlasAbbrev kind m.subNum subTitleStx sectionBinders none m.ty wrappedBody
+        else
+          expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty wrappedBody
       elabCommand subCmd
       -- Atlas-number alias (e.g., «1.1.B.a») — same as the shared-
       -- prefix branch's loop below. Skipped when the title falls back
@@ -662,7 +688,10 @@ private def elabPhase3
                 titleApplied ← `($titleApplied $(⟨arg⟩))
         let aliasIdent := mkIdent (Name.mkSimple m.subNum)
         let aliasCmd ←
-          `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+          if isDefKindV2 kind ∨ isAbbrevKindV2 kind then
+            `(def $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+          else
+            `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
         elabCommand aliasCmd
   -- Parent: shared-prefix path uses `#[]` (parent's body is a tactic
   -- block from the user's source with intact hygiene, so Lean's
@@ -671,7 +700,12 @@ private def elabPhase3
   -- references that don't inherit user variable scope).
   let parentBinders := if hasSharedPrefix then #[] else sectionBinders
   let parentCmd ← liftMacroM <|
-    expandAtlasTheorem kind numStr parentTitleStx parentBinders doc? conjType parentBody
+    if isDefKindV2 kind then
+      expandAtlasDef kind numStr parentTitleStx parentBinders doc? conjType parentBody
+    else if isAbbrevKindV2 kind then
+      expandAtlasAbbrev kind numStr parentTitleStx parentBinders doc? conjType parentBody
+    else
+      expandAtlasTheorem kind numStr parentTitleStx parentBinders doc? conjType parentBody
   elabCommand parentCmd
   -- User-supplied `@[…]` prefix attaches to the parent only — not to
   -- sub-results / aliases / alternates. See `applyUserAttrs` doc.
@@ -750,7 +784,12 @@ private def elabPhase3
       let subTitleStr := m.name?.getD m.subNum
       let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
       let subCmd ← liftMacroM <|
-        expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty subBody
+        if isDefKindV2 kind then
+          expandAtlasDef kind m.subNum subTitleStx sectionBinders none m.ty subBody
+        else if isAbbrevKindV2 kind then
+          expandAtlasAbbrev kind m.subNum subTitleStx sectionBinders none m.ty subBody
+        else
+          expandAtlasTheorem kind m.subNum subTitleStx sectionBinders none m.ty subBody
       elabCommand subCmd
       if subTitleStr != m.subNum then
         let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
@@ -762,7 +801,10 @@ private def elabPhase3
                 titleApplied ← `($titleApplied $(⟨arg⟩))
         let aliasIdent := mkIdent (Name.mkSimple m.subNum)
         let aliasCmd ←
-          `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+          if isDefKindV2 kind ∨ isAbbrevKindV2 kind then
+            `(def $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
+          else
+            `(theorem $aliasIdent $sectionBinders* : $(m.ty) := $titleApplied)
         elabCommand aliasCmd
   -- Phase 4 (#139) — emit each `alternate` as a standalone theorem.
   -- Same inline-prefix pattern as sub-results so the alternate sees the

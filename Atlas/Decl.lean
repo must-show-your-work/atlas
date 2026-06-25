@@ -688,6 +688,19 @@ private def elabPhase3
   let n := metas.size
   let sectionBinders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
     (← getScope).varDecls.map (⟨·.raw.unsetTrailing⟩)
+  -- If `sectionBinders` has at least one explicit `(x : T)` binder, the
+  -- current emission path applies those explicit idents to each sub-result
+  -- reference in the parent's body — that gives Lean enough info to fill
+  -- the implicit/instance section args via unification. If sectionBinders
+  -- is *all* implicit/instance (e.g., `{A B : Type} [Category A]
+  -- [Category B]`), there's nothing explicit to apply, the parent body
+  -- becomes a bare `⟨sub_a, sub_b⟩`, and Lean gets stuck on
+  -- `Category ?m` for the unfilled section implicits. In that case we
+  -- drop sectionBinders from both sub-result and parent emission and
+  -- rely on Lean's `variable` auto-include — sub-result's type / body
+  -- reference the section vars, so auto-include pulls them in.
+  let hasExplicitSectionVars : Bool :=
+    sectionBinders.any (·.raw.getKind == ``Lean.Parser.Term.explicitBinder)
   let kindLit := Syntax.mkStrLit kind
   -- Build parent body based on strategy.
   let parentBody : Term ← liftMacroM <| do
@@ -756,8 +769,12 @@ private def elabPhase3
       -- Combine section binders (auto-included from `variable`) with
       -- the per-result binders the user wrote on the `result` line.
       -- Per-result binders go LAST so the result's type can reference
-      -- them; section vars they depend on come first.
-      let subAllBinders := sectionBinders ++ m.binders
+      -- them; section vars they depend on come first. When sectionBinders
+      -- is all-implicit, drop it and let Lean's auto-include handle it
+      -- (see `hasExplicitSectionVars` comment above).
+      let subAllBinders :=
+        if hasExplicitSectionVars then sectionBinders ++ m.binders
+        else m.binders
       let subCmd ← liftMacroM <|
         if isDefKindV2 kind then
           expandAtlasDef kind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
@@ -793,9 +810,13 @@ private def elabPhase3
   -- Parent: shared-prefix path uses `#[]` (parent's body is a tactic
   -- block from the user's source with intact hygiene, so Lean's
   -- `variable` auto-includes correctly). Independent path uses
-  -- `sectionBinders` (parent's body is term-mode with macro-spliced
-  -- references that don't inherit user variable scope).
-  let parentBinders := if hasSharedPrefix then #[] else sectionBinders
+  -- `sectionBinders` when there's at least one explicit section var
+  -- (parent's body is term-mode with macro-spliced references that
+  -- don't inherit user variable scope, so we need the binders in the
+  -- emitted decl). All-implicit section drops to `#[]` — same reason
+  -- as sub-results above: rely on auto-include.
+  let parentBinders :=
+    if hasSharedPrefix ∨ ¬hasExplicitSectionVars then #[] else sectionBinders
   let parentCmd ← liftMacroM <|
     if isDefKindV2 kind then
       expandAtlasDef kind numStr parentTitleStx parentBinders doc? conjType parentBody

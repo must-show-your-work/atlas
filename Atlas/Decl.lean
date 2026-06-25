@@ -56,7 +56,7 @@ happens in `elabAtlasDecl` when it walks the claims block at command
 level. -/
 
 scoped syntax (name := atlasResultTac)
-  "result" (ppSpace atlasNumLit)? (ppSpace str)?
+  "result" (ppSpace atlasKindLit)? (ppSpace atlasNumLit)? (ppSpace str)?
     (ppSpace bracketedBinder)* " : " term " := " term : tactic
 
 @[tactic atlasResultTac]
@@ -79,6 +79,19 @@ scoped syntax (name := atlasAlternateTac)
 @[tactic atlasAlternateTac]
 def elabAtlasAlternateStub : Lean.Elab.Tactic.Tactic := fun _ =>
   throwError "atlas `alternate`: only valid directly inside an `atlas … claims := by …` block, after a `result`"
+
+/-- `variables (binder)*` — block-scoped binders for `atlas section`'s
+    sub-results. Each subsequent `result` in the same `claims := by`
+    block inherits these binders at emission time (spliced into
+    `subAllBinders`). Distinct from Lean's `variable` keyword (singular)
+    to avoid command-token collision; the plural reads as "the binders
+    that the next several results all reuse". -/
+scoped syntax (name := atlasVariablesTac)
+  "variables" (ppSpace bracketedBinder)* : tactic
+
+@[tactic atlasVariablesTac]
+def elabAtlasVariablesStub : Lean.Elab.Tactic.Tactic := fun _ =>
+  throwError "atlas `variables`: only valid directly inside an `atlas section … claims := by …` block, before any `result`"
 
 -- Tell Lean's `linter.unreachableTactic` to NOT recurse into the
 -- bodies of our atlas decl commands. Phase 3's `result` tactic is a
@@ -244,6 +257,11 @@ def elabAtlasAlias : CommandElab := fun stx => do
 private def isDefKindV2      (kind : String) : Bool := kind == "definition"
 private def isInstanceKindV2 (kind : String) : Bool := kind == "instance"
 private def isAbbrevKindV2   (kind : String) : Bool := kind == "abbrev"
+/-- `atlas section` — book-section grouping with heterogeneous sub-results.
+    Parent decl is metadata-only (no Lean artifact emitted for the parent
+    itself); each `result` carries its own kind word for per-sub-result
+    dispatch. See `docs/atlas_section.md`. -/
+private def isSectionKindV2  (kind : String) : Bool := kind == "section"
 
 private def buildBlockFromFields
     (kind num : String) (fields : Array Syntax) : CommandElabM CommentaryBlock := do
@@ -372,6 +390,11 @@ private structure ResultMeta where
   subNum  : String
   letter? : Option Char
   name?   : Option String
+  /-- Per-result kind override (`result definition "…" …`). `none` falls
+      back to the parent's kind — current Phase 3 behavior. Set when the
+      parent is `atlas section` (heterogeneous sub-results) or when the
+      user wants a single sub-result to differ from its siblings. -/
+  kind?   : Option String
   binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder
   ty      : Term
   body    : Term         -- user's `:= body` literal, pre-with_atlas_panels wrapping
@@ -449,7 +472,9 @@ private def tacticsOfSeq (tacs : Syntax) : Array Syntax := Id.run do
 private def processClaimsTactics
     (parentNum kind : String) (tacs : Array Syntax)
     : CommandElabM
-        (Array ResultMeta × Array AlternateMeta × Array (TSyntax `tactic) × Array Nat) := do
+        (Array ResultMeta × Array AlternateMeta ×
+         Array (TSyntax `tactic) × Array Nat ×
+         TSyntaxArray ``Lean.Parser.Term.bracketedBinder) := do
   let mut metas      : Array ResultMeta    := #[]
   let mut alternates : Array AlternateMeta := #[]
   let mut newTacs    : Array (TSyntax `tactic) := #[]
@@ -457,7 +482,20 @@ private def processClaimsTactics
   let mut counter    : Nat := 0
   -- per-result alternate counter, keyed by result subNum
   let mut altCounter : Std.HashMap String Nat := {}
+  -- `variables (…)*` binders for section-scoped sub-results. Captured
+  -- from the first `atlasVariablesTac` in the claims block (if any);
+  -- subsequent ones overwrite. Spliced into each sub-result's emission
+  -- alongside section variables.
+  let mut blockVars : TSyntaxArray ``Lean.Parser.Term.bracketedBinder := #[]
   for tac in tacs do
+    if tac.getKind == ``atlasVariablesTac then
+      -- Layout: [0] "variables" [1] (bracketedBinder)*
+      let vbinders := tac[1].getArgs.filterMap fun s =>
+        if isBracketedBinderKind s.getKind then some (⟨s⟩ : TSyntax ``Lean.Parser.Term.bracketedBinder) else none
+      blockVars := vbinders
+      -- Don't push into newTacs — the `variables` line has no tactic
+      -- semantics; it's purely meta-level binder collection.
+      continue
     if tac.getKind == ``atlasAlternateTac then
       -- Layout: [0] "alternate" [1] (atlasNumLit)? [2] (str)? [3] ":=" [4] body
       if metas.isEmpty then
@@ -505,16 +543,23 @@ private def processClaimsTactics
     if tac.getKind != ``atlasResultTac then
       newTacs := newTacs.push ⟨tac⟩
       continue
-    -- Layout: [0] "result" [1] (atlasNumLit)? [2] (str)? [3] (bracketedBinder)*
-    --         [4] ":" [5] type [6] ":=" [7] body
-    let numNode  := tac[1]
-    let nameNode := tac[2]
-    let binderNode := tac[3]
+    -- Layout: [0] "result" [1] (atlasKindLit)? [2] (atlasNumLit)?
+    --         [3] (str)? [4] (bracketedBinder)*
+    --         [5] ":" [6] type [7] ":=" [8] body
+    let kindNode := tac[1]
+    let numNode  := tac[2]
+    let nameNode := tac[3]
+    let binderNode := tac[4]
     let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
       binderNode.getArgs.filterMap fun s =>
         if isBracketedBinderKind s.getKind then some ⟨s⟩ else none
-    let ty   : Term := ⟨tac[5]⟩
-    let body : Term := ⟨tac[7]⟩
+    let ty   : Term := ⟨tac[6]⟩
+    let body : Term := ⟨tac[8]⟩
+    let resultKind? : Option String ←
+      if kindNode.getNumArgs == 0 then pure none
+      else match atlasKindToString? kindNode[0] with
+        | some s => pure (some s)
+        | none   => throwErrorAt kindNode "atlas result: malformed kind word"
     let mkAuto : Nat → String × Option Char := fun n =>
       let l := letterFromIndex n
       (s!"{parentNum}.{l}", some l)
@@ -570,9 +615,10 @@ private def processClaimsTactics
     }
     metas := metas.push {
       subNum := subNum, letter? := letter?, name? := name?
+      kind? := resultKind?
       binders := binders, ty := ty, body := body, origStx := tac
     }
-  return (metas, alternates, newTacs, indices)
+  return (metas, alternates, newTacs, indices, blockVars)
 
 /-- ∀-close `ty` over `binders`. Empty binders → `ty` unchanged. -/
 private def closeOverBinders
@@ -670,11 +716,19 @@ private def elabPhase3
   -- `indices` was needed when sub-results inlined the prefix tactics
   -- up to their position; with projection-from-parent that's gone,
   -- but alternates still inline so we keep them for that loop.
-  let (metas, alternates, replacedTacs, _indices) ←
+  let (metas, alternates, replacedTacs, _indices, blockVars) ←
     processClaimsTactics numStr kind directTacs
   if metas.isEmpty then
     throwError "atlas decl Phase 3: `claims := by` block contains no `result` items"
-  let conjType ← liftMacroM <| buildParentType kind metas
+  let isSection : Bool := isSectionKindV2 kind
+  -- For `atlas section`, sub-results are heterogeneous and the parent
+  -- carries no Lean-level content. `buildParentType` would synthesize a
+  -- meaningless conjunction over mixed-kind sub-result types (and
+  -- typically fail to typecheck — Prop ∧ Type doesn't unify). Use `True`
+  -- as a placeholder; it never gets emitted (see below).
+  let conjType ←
+    if isSection then liftMacroM <| `(True)
+    else liftMacroM <| buildParentType kind metas
   -- Dispatch: does the claims block have a "shared prefix" — non-result
   -- tactics interleaved with `result`s? If so, sub-results MUST project
   -- from the parent's elaboration to inherit local bindings (intros,
@@ -685,7 +739,9 @@ private def elabPhase3
   -- universe-polymorphic types (projection from a single parent forces
   -- all conjuncts to share a universe assignment, leaking unconstrained
   -- vars at projection sites).
-  let hasSharedPrefix : Bool := replacedTacs.size > metas.size
+  -- Section forces independent path: heterogeneous sub-results can't
+  -- share a parent projection (different kinds emit different decls).
+  let hasSharedPrefix : Bool := ¬isSection ∧ replacedTacs.size > metas.size
   -- Register parent in env extension.
   modifyEnv (atlasCommentaryExt.addEntry · block)
   let parentTitleStr := block.displayName?.getD numStr
@@ -779,15 +835,25 @@ private def elabPhase3
       -- is all-implicit, drop it and let Lean's auto-include handle it
       -- (see `hasExplicitSectionVars` comment above).
       let subAllBinders :=
-        if hasExplicitSectionVars then sectionBinders ++ m.binders
-        else m.binders
+        let base := if hasExplicitSectionVars then sectionBinders ++ m.binders
+                    else m.binders
+        -- `variables (…)*` binders precede per-result binders so the
+        -- result's type can reference them. They're spliced explicitly
+        -- here (not relying on Lean auto-include) because the user
+        -- typed them inside the claims block — outside file-level
+        -- `variable` scope — so auto-include wouldn't find them.
+        blockVars ++ base
+      -- Per-result kind override (`result definition "…" …`) takes
+      -- precedence over the parent's kind. Defaults to parent for
+      -- existing Phase 3 decls where every sub-result inherits.
+      let subKind := m.kind?.getD kind
       let subCmd ← liftMacroM <|
-        if isDefKindV2 kind then
-          expandAtlasDef kind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
-        else if isAbbrevKindV2 kind then
-          expandAtlasAbbrev kind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
+        if isDefKindV2 subKind then
+          expandAtlasDef subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
+        else if isAbbrevKindV2 subKind then
+          expandAtlasAbbrev subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
         else
-          expandAtlasTheorem kind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
+          expandAtlasTheorem subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
       elabCommand subCmd
       -- Atlas-number alias (e.g., «1.1.B.a») — same as the shared-
       -- prefix branch's loop below. Skipped when the title falls back
@@ -808,7 +874,7 @@ private def elabPhase3
                 titleApplied ← `($titleApplied $(⟨arg⟩))
         let aliasIdent := mkIdent (Name.mkSimple m.subNum)
         let aliasCmd ←
-          if isDefKindV2 kind ∨ isAbbrevKindV2 kind then
+          if isDefKindV2 subKind ∨ isAbbrevKindV2 subKind then
             `(def $aliasIdent $subAllBinders* : $(m.ty) := $titleApplied)
           else
             `(theorem $aliasIdent $subAllBinders* : $(m.ty) := $titleApplied)
@@ -823,17 +889,22 @@ private def elabPhase3
   -- as sub-results above: rely on auto-include.
   let parentBinders :=
     if hasSharedPrefix ∨ ¬hasExplicitSectionVars then #[] else sectionBinders
-  let parentCmd ← liftMacroM <|
-    if isDefKindV2 kind then
-      expandAtlasDef kind numStr parentTitleStx parentBinders doc? conjType parentBody
-    else if isAbbrevKindV2 kind then
-      expandAtlasAbbrev kind numStr parentTitleStx parentBinders doc? conjType parentBody
-    else
-      expandAtlasTheorem kind numStr parentTitleStx parentBinders doc? conjType parentBody
-  elabCommand parentCmd
-  -- User-supplied `@[…]` prefix attaches to the parent only — not to
-  -- sub-results / aliases / alternates. See `applyUserAttrs` doc.
-  applyUserAttrs attrs? (Name.mkSimple parentTitleStr)
+  -- Skip parent decl emission for `atlas section`: the parent is
+  -- metadata-only, registered in `atlasCommentaryExt` (above) but no
+  -- Lean decl. Downstream tools that want a parent identifier fall back
+  -- to the env-extension lookup. (See `docs/atlas_section.md` #1.)
+  unless isSection do
+    let parentCmd ← liftMacroM <|
+      if isDefKindV2 kind then
+        expandAtlasDef kind numStr parentTitleStx parentBinders doc? conjType parentBody
+      else if isAbbrevKindV2 kind then
+        expandAtlasAbbrev kind numStr parentTitleStx parentBinders doc? conjType parentBody
+      else
+        expandAtlasTheorem kind numStr parentTitleStx parentBinders doc? conjType parentBody
+    elabCommand parentCmd
+    -- User-supplied `@[…]` prefix attaches to the parent only — not to
+    -- sub-results / aliases / alternates. See `applyUserAttrs` doc.
+    applyUserAttrs attrs? (Name.mkSimple parentTitleStr)
   -- Emit each sub-result as a standalone theorem whose body PROJECTS
   -- from the parent's conjunction proof — `parent.1`, `parent.2.1`,
   -- etc. — rather than re-elaborating the prefix tactics.

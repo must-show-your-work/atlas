@@ -193,6 +193,14 @@ def elabAtlasAlias : CommandElab := fun stx => do
     let sourceIdent := mkIdent sourceName
     let cmd ← `(@[inline] def $target := $sourceIdent)
     elabCommand cmd
+    -- Record the alias edge in the graph extension so the dump
+    -- pipeline can merge it into the source decl's effective aliasList.
+    let edge : AliasEdge := {
+      sourceKind := kindStr
+      sourceNum := numStr
+      targetName := target.getId
+    }
+    modifyEnv (atlasAliasExt.addEntry · edge)
   | candidates =>
     throwError s!"atlas alias: ambiguous — multiple {kindStr} decls tagged `{numStr}`: {candidates}"
 

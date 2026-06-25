@@ -93,15 +93,21 @@ def collectReferencedTaggedNames
     `external_target` and `uses` (cross-references to other tagged
     decls). External-target blocks short-circuit the declByKindNum
     lookup; the target is the resolved name itself. -/
-def cbJson (uses : Array Name) (cb : Atlas.CommentaryBlock) : String :=
+def cbJson (uses : Array Name) (extraAliases : Array Name)
+    (cb : Atlas.CommentaryBlock) : String :=
   let declStr := match cb.externalTarget? with
     | some n => s!"\"{jsonEscape n.toString}\""
     | none   => "null"
   let extStr := match cb.externalTarget? with
     | some n => s!"\"{jsonEscape n.toString}\""
     | none   => "null"
+  -- Merge decl-time `aliasList` (from the `aliases [...]` clause) with
+  -- retroactive aliases (from `atlas alias <kind> <num> => <ident>`).
+  -- Both flow into the same JSON field — consumers see one unified
+  -- list of alternate names per decl.
+  let mergedAliases := cb.aliasList ++ extraAliases
   let aliasesJson :=
-    "[" ++ (cb.aliasList.toList.map (fun n => s!"\"{jsonEscape n.toString}\"")
+    "[" ++ (mergedAliases.toList.map (fun n => s!"\"{jsonEscape n.toString}\"")
             |> String.intercalate ",") ++ "]"
   let aliasRefsJson :=
     let entries := cb.aliasRefs.toList.map fun (k, n) =>
@@ -203,20 +209,29 @@ def dumpCommentary (target : Name) : IO Unit := do
   let local_blocks := Atlas.atlasCommentaryExt.getState env
   let imp_blocks := markersFromImports Atlas.atlasCommentaryExt env
   let all_blocks := local_blocks ++ imp_blocks
-  IO.eprintln s!"Atlas.Dump: target={target}, found {local_blocks.size} local + {imp_blocks.size} imported = {all_blocks.size} CommentaryBlocks"
+  -- Same merge story for the retroactive alias edges (`atlas alias …`).
+  let local_aliases := Atlas.atlasAliasExt.getState env
+  let imp_aliases := markersFromImports Atlas.atlasAliasExt env
+  let all_aliases := local_aliases ++ imp_aliases
+  IO.eprintln s!"Atlas.Dump: target={target}, found {local_blocks.size} local + {imp_blocks.size} imported = {all_blocks.size} CommentaryBlocks; {all_aliases.size} alias edges"
   -- Build the set of tagged decl names (every external_target across
   -- all commentary blocks). Used as the filter for the "uses" field.
   let tagged : NameSet := all_blocks.foldl (init := {}) fun acc cb =>
     match cb.externalTarget? with
     | some n => acc.insert n
     | none   => acc
-  -- Per-block: walk the target, find referenced tagged names.
+  -- Per-block: walk the target, find referenced tagged names AND
+  -- collect any retroactive alias edges keyed by this block's
+  -- (targetKind, targetNum).
   let json := "[" ++ String.intercalate ","
                   (all_blocks.toList.map fun cb =>
                     let uses := match cb.externalTarget? with
                       | some n => collectReferencedTaggedNames env n tagged
                       | none   => #[]
-                    cbJson uses cb) ++ "]"
+                    let extras := all_aliases.filterMap fun e =>
+                      if e.sourceKind == cb.targetKind ∧ e.sourceNum == cb.targetNum
+                      then some e.targetName else none
+                    cbJson uses extras cb) ++ "]"
   -- Output dir: respect `ATLAS_BLUEPRINT_DIR` so the Python wrapper can
   -- point the dump at a tmpdir under test isolation. Default is
   -- `blueprint/` relative to cwd.

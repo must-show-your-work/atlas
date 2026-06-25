@@ -128,6 +128,20 @@ initialize atlasCommentaryExt :
     SimplePersistentEnvExtension CommentaryBlock (Array CommentaryBlock) ←
   registerArrayExt `Atlas.atlasCommentaryExt
 
+/-- Retroactively-added alias edge created by the standalone
+    `atlas alias <kind> <num> => <ident>` command. The source CommentaryBlock
+    is set at decl time and immutable; alias edges accumulate here so the
+    dump can merge them into the source's effective aliasList output. -/
+structure AliasEdge where
+  sourceKind   : String   -- atlas kind of source decl (e.g. "lemma")
+  sourceNum    : String   -- atlas number of source decl
+  targetName   : Name     -- the user-given Lean ident the alias was wired to
+  deriving Inhabited
+
+initialize atlasAliasExt :
+    SimplePersistentEnvExtension AliasEdge (Array AliasEdge) ←
+  registerArrayExt `Atlas.atlasAliasExt
+
 -- Field-grammar for the commentary block. A separate syntax category
 -- AND `scoped` so the field keywords don't pollute global identifiers.
 --

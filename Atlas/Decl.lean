@@ -113,7 +113,7 @@ scoped syntax (name := atlasDecl)
   (docComment)? (Lean.Parser.Term.attributes)?
   "atlas" rawIdent atlasNumLit ":="
     (ppLine atlasCommentaryField)*
-    "claims" Lean.Parser.Command.optDeclSig ":=" term
+    ("claims" Lean.Parser.Command.optDeclSig ":=" term)?
     ("[/]")?  : command
 
 /-- Body-less variant for `atlas axiom <num> := … claims : T [/]`. The
@@ -965,11 +965,16 @@ def elabAtlasDecl : CommandElab := fun stx => do
       "atlas axiom: this form requires `claims : T` (no `:= body`); \
        drop the `:= ...` arm."
   let fields  := stx[6].getArgs
-  -- Layout under `Lean.Parser.Command.optDeclSig`:
-  --   stx[8][0]    = null node containing `(binderIdent | bracketedBinder)*`
-  --   stx[8][1]    = optType (null node wrapping optional typeSpec)
-  --   stx[8][1][0] = typeSpec = `:` + term  (only when typeSpec is present)
-  let sigNode    := stx[8]
+  -- The `("claims" optDeclSig ":=" term)?` is at stx[7] as a null node.
+  -- When present: 4 children `[claims-atom, optDeclSig, :=, body]`.
+  -- When absent: 0 children → default to `claims : True := by sorry`
+  -- (records the textbook claim without committing to a construction).
+  let claimsNode := stx[7]
+  let claimsPresent := claimsNode.getNumArgs > 0
+  let sigNode  : Syntax ← if claimsPresent then pure claimsNode[1]
+                          else liftMacroM `(Lean.Parser.Command.optDeclSig| : True)
+  let body : Term ← if claimsPresent then pure ⟨claimsNode[3]⟩
+                    else liftMacroM `(by sorry)
   let binderArgs := sigNode[0].getArgs
   let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
     binderArgs.filterMap fun s =>
@@ -978,7 +983,6 @@ def elabAtlasDecl : CommandElab := fun stx => do
     if !isBracketedBinderKind s.getKind then
       throwErrorAt s
         "atlas decl: bare-ident binders not yet supported on `claims`; wrap as `(x : T)`"
-  let body : Term := ⟨stx[10]⟩
   let optType := sigNode[1]
   let tyGroup := if optType.getNumArgs == 0 then Syntax.missing else optType[0]
   -- Phase 3 detection: body is `by <tacs>` and contains ≥ 1 `result` node.

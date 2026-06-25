@@ -592,7 +592,7 @@ private def buildParentType
     (kind : String) (metas : Array ResultMeta) : MacroM Term := do
   let isType := isDefKindV2 kind ∨ isAbbrevKindV2 kind
   if metas.isEmpty then
-    if isType then `(Unit) else `(True)
+    if isType then `(PUnit) else `(True)
   else
     let n := metas.size
     let mut acc : Term ← closeOverBinders metas[n - 1]!.binders metas[n - 1]!.ty
@@ -600,7 +600,13 @@ private def buildParentType
       let j := n - 1 - i
       let ty ← closeOverBinders metas[j]!.binders metas[j]!.ty
       if isType then
-        acc ← `($ty × $acc)
+        -- `PProd` (vs `Prod`) so the parent type accepts Prop-valued
+        -- sub-results too — `atlas definition` of Prop predicates
+        -- (e.g. `Functor.Full`) has sub-result types in `Prop`, which
+        -- `Prod : Type → Type → Type` rejects. `PProd : Sort u → Sort v →
+        -- Sort (max u v)` is universe-polymorphic; `.1`/`.2` projections
+        -- still work uniformly.
+        acc ← `(PProd $ty $acc)
       else
         acc ← `($ty ∧ $acc)
     return acc

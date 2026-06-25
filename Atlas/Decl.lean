@@ -165,6 +165,37 @@ scoped syntax (name := atlasInductiveDecl)
       " where " (Lean.Parser.Command.ctor)*
     ("[/]")?  : command
 
+/-- `atlas alias <kind> <num> => <target>` — wire an atlas-numbered
+    decl to a user-friendly Lean ident. Emits `def <target> := <source>`
+    where `<source>` is the Lean name atlas registered at `(kind, num)`.
+
+    Use case: sub-results of a Phase 3 decl get atlas-numbered names
+    (e.g., `1.1.15.2.b`), but downstream Lean code wants something
+    like `Functor.Full`. The alias is just an `inline` def — it preserves
+    the canonical decl's identity while giving callers a clean handle. -/
+scoped syntax (name := atlasAlias)
+  "atlas" "alias" atlasKindLit atlasNumLit " => " ident : command
+
+@[command_elab atlasAlias]
+def elabAtlasAlias : CommandElab := fun stx => do
+  let kindStr ← match atlasKindToString? stx[2] with
+    | some s => pure s
+    | none   => throwErrorAt stx[2] "atlas alias: malformed kind"
+  let numStr ← match atlasNumToString? stx[3] with
+    | some s => pure s
+    | none   => throwErrorAt stx[3] "atlas alias: malformed number"
+  let target : Ident := ⟨stx[5]⟩
+  let env ← getEnv
+  match atlasLookupByNumber env kindStr numStr with
+  | [] =>
+    throwError s!"atlas alias: no {kindStr} tagged `{numStr}` found"
+  | [sourceName] =>
+    let sourceIdent := mkIdent sourceName
+    let cmd ← `(@[inline] def $target := $sourceIdent)
+    elabCommand cmd
+  | candidates =>
+    throwError s!"atlas alias: ambiguous — multiple {kindStr} decls tagged `{numStr}`: {candidates}"
+
 /-! ## Metadata-field processing (shared by Phase 2 and Phase 3) -/
 
 private def isDefKindV2      (kind : String) : Bool := kind == "definition"

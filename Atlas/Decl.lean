@@ -214,13 +214,26 @@ def elabAtlasAlias : CommandElab := fun stx => do
     let kindDesc := kindOpt.getD "<any-kind>"
     throwError s!"atlas alias: no {kindDesc} tagged `{numStr}` found"
   | [(kind, sourceName)] =>
-    let sourceIdent := mkIdent sourceName
-    let cmd ← `(@[inline] def $target := $sourceIdent)
-    elabCommand cmd
+    -- Build the alias by eta-expanding the source: read the source's
+    -- type, telescope its foralls, and emit `def target := fun args =>
+    -- source args`. This preserves the source's calling convention
+    -- (implicits stay implicit) and avoids the typeclass-stuck error
+    -- you get from `def target := source` when source's type has
+    -- typeclass implicits Lean can't synth at the def site.
+    let targetName := target.getId
+    liftTermElabM do
+      let sourceConst ← getConstInfo sourceName
+      let sourceLevels := sourceConst.levelParams.map Level.param
+      let sourceType := sourceConst.type
+      let value ← Meta.forallTelescope sourceType fun args _body =>
+        Meta.mkLambdaFVars args (mkAppN (mkConst sourceName sourceLevels) args)
+      let constVal : ConstantVal := ⟨targetName, sourceConst.levelParams, sourceType⟩
+      let defnVal : DefinitionVal := ⟨constVal, value, ReducibilityHints.abbrev, DefinitionSafety.safe, [targetName]⟩
+      addAndCompile (Declaration.defnDecl defnVal)
     let edge : AliasEdge := {
       sourceKind := kind
       sourceNum := numStr
-      targetName := target.getId
+      targetName := targetName
     }
     modifyEnv (atlasAliasExt.addEntry · edge)
   | _ =>

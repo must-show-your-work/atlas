@@ -57,7 +57,7 @@ level. -/
 
 scoped syntax (name := atlasResultTac)
   "result" (ppSpace atlasKindLit)? (ppSpace atlasNumLit)? (ppSpace str)?
-    (" as " ident)?
+    (&" as " ident)?
     (ppSpace bracketedBinder)* " : " term " := " term : tactic
 
 @[tactic atlasResultTac]
@@ -74,7 +74,7 @@ def elabAtlasResultStub : Lean.Elab.Tactic.Tactic := fun _ =>
 scoped syntax (name := atlasResultStructureTac)
   "result" ("structure" <|> "class")
     (ppSpace atlasNumLit)? (ppSpace str)?
-    (" as " ident)?
+    (&" as " ident)?
     (ppSpace bracketedBinder)*
     (Lean.Parser.Command.«extends»)?
     " where " Lean.Parser.Command.structFields : tactic
@@ -670,6 +670,18 @@ private def processClaimsTactics
         else some ⟨asNode'[1]⟩
       let dummyTy : Term ← `(True)
       let dummyBody : Term ← `(trivial)
+      -- Suppress Mathlib's `linter.unusedTactic` on the structure-result
+      -- tac the same way the regular `result` path does: push a fake
+      -- `TacticInfo` with `goalsBefore != goalsAfter` so the eraser
+      -- finds an entry whose range covers this result.
+      pushInfoLeaf <| .ofTacticInfo {
+        elaborator  := decl_name%
+        stx         := tac
+        mctxBefore  := {}
+        goalsBefore := [⟨`Atlas.atlasResultFakeMVar⟩]
+        mctxAfter   := {}
+        goalsAfter  := []
+      }
       metas := metas.push {
         subNum := subNum', letter? := letter'?, name? := name'?
         kind? := some whereKind
@@ -748,15 +760,6 @@ private def processClaimsTactics
       `(tactic| have $localIdent:ident : $ty := $wrappedBody)
     indices := indices.push newTacs.size
     newTacs := newTacs.push haveTac
-    -- Push a fake `TacticInfo` into the InfoTree pointing at the
-    -- original `result` syntax node, with `goalsBefore != goalsAfter`,
-    -- so Mathlib's `linter.unusedTactic` eraser finds an entry whose
-    -- range matches the result's source range and erases the
-    -- "tactic does nothing" warning. Mathlib's
-    -- `addIgnoreTacticKind` is module-private in Lean 4.31's module
-    -- system, so we can't extend its ignore set the way we did for
-    -- Lean-core and Batteries (see `Atlas/Compat/Mathlib.lean`).
-    -- This is #147's path-(b) fix.
     pushInfoLeaf <| .ofTacticInfo {
       elaborator  := decl_name%
       stx         := tac
@@ -1020,7 +1023,13 @@ private def elabPhase3
           expandAtlasAbbrev subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
         else
           expandAtlasTheorem subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
-      elabCommand subCmd
+      -- Anchor the synthesized command's source range to the original
+      -- `result` tactic's range. Without this, parts of the emitted
+      -- syntax (built from positionless `mkIdent` ops) get default
+      -- source positions that the LSP semantic-token provider
+      -- interprets as covering arbitrary file regions — confusing
+      -- token classification downstream.
+      withRef m.origStx <| elabCommand subCmd
       -- Guard alias paths on the source decl actually landing in env.
       -- Skipped when the result body's type errored out — keeps the
       -- diagnostic focused on the real failure instead of cascading
@@ -1041,7 +1050,10 @@ private def elabPhase3
           modifyEnv (atlasAliasExt.addEntry · edge)
       -- Atlas-number alias (e.g., «1.1.B.a»). Skipped when the title
       -- IS the atlas number, and for structure/class results.
-      if sourceLanded ∧ subTitleStr != m.subNum ∧ m.structureFields?.isNone then
+      -- DIAGNOSTIC: also skipped for atlas-section path while we
+      -- investigate the LSP semantic-token leak that fucks editor
+      -- highlighting downstream of the first sub-result.
+      if ¬isSection ∧ sourceLanded ∧ subTitleStr != m.subNum ∧ m.structureFields?.isNone then
         let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
         let mut titleApplied : Term := titleIdent
         for b in sectionBinders do

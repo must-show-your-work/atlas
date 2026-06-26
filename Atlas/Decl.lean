@@ -64,6 +64,25 @@ scoped syntax (name := atlasResultTac)
 def elabAtlasResultStub : Lean.Elab.Tactic.Tactic := fun _ =>
   throwError "atlas `result`: only valid directly inside an `atlas … claims := by …` block"
 
+/-- `result structure "title" [as <ident>] <binders> [extends …] where
+    <fields>` — structure sub-result for `atlas section`. Mirrors the
+    standalone `atlas structure 1.1.X := … claims (…) where … [/]`
+    shape but emits inline as part of a section. Same `as` clause
+    semantics — emits an eta-expanded root alias right after the
+    structure decl so subsequent results can refer to the friendly
+    handle. `result class` for typeclass variant. -/
+scoped syntax (name := atlasResultStructureTac)
+  "result" ("structure" <|> "class")
+    (ppSpace atlasNumLit)? (ppSpace str)?
+    (" as " ident)?
+    (ppSpace bracketedBinder)*
+    (Lean.Parser.Command.«extends»)?
+    " where " Lean.Parser.Command.structFields : tactic
+
+@[tactic atlasResultStructureTac]
+def elabAtlasResultStructureStub : Lean.Elab.Tactic.Tactic := fun _ =>
+  throwError "atlas `result structure`/`result class`: only valid directly inside an `atlas section … claims := by …` block"
+
 /-- Phase 4 `alternate := by` syntax (#139). Sits inside a `claims :=
     by` block, after a `result`. Reuses the immediately preceding
     `result`'s type and binders, supplies a new proof body. Each
@@ -435,8 +454,20 @@ private structure ResultMeta where
   /-- Per-result notes from a preceding `notes "…"` line. -/
   notes?   : Option String
   binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder
+  /-- For `result <kind> … : ty := body` (the common form): the type. For
+      `result structure/class … where fields`: the type slot is unused;
+      `m.structureFields?` carries the body. Defaulted to a dummy when
+      the structure path is in effect. -/
   ty      : Term
   body    : Term         -- user's `:= body` literal, pre-with_atlas_panels wrapping
+  /-- `result structure/class` where-fields. When set, emission switches
+      to structure/class command instead of def/theorem. -/
+  structureFields? : Option (TSyntax ``Lean.Parser.Command.structFields)
+  /-- `result structure/class` optional `extends` clause. -/
+  extends? : Option (TSyntax ``Lean.Parser.Command.«extends»)
+  /-- Kind word for structure-path results: `"structure"` or `"class"`.
+      `none` for the non-structure path. -/
+  whereKind? : Option String
   origStx : Syntax
   deriving Inhabited
 
@@ -594,6 +625,67 @@ private def processClaimsTactics
         goalsAfter  := []
       }
       continue
+    if tac.getKind == ``atlasResultStructureTac then
+      -- Layout: [0] "result" [1] "structure"|"class"
+      --         [2] (atlasNumLit)? [3] (str)? [4] ("as" ident)?
+      --         [5] (bracketedBinder)* [6] (extends)? [7] "where"
+      --         [8] structFields
+      let whereKind := tac[1].getAtomVal
+      let numNode'  := tac[2]
+      let nameNode' := tac[3]
+      let asNode'   := tac[4]
+      let binders' : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
+        tac[5].getArgs.filterMap fun s =>
+          if isBracketedBinderKind s.getKind then some ⟨s⟩ else none
+      let extOptNode := tac[6]
+      let extends'? : Option (TSyntax ``Lean.Parser.Command.«extends») :=
+        if extOptNode.getNumArgs == 0 then none else some ⟨extOptNode[0]⟩
+      let whereFields : TSyntax ``Lean.Parser.Command.structFields := ⟨tac[8]⟩
+      let mkAuto' : Nat → String × Option Char := fun n =>
+        let l := letterFromIndex n
+        (s!"{parentNum}.{l}", some l)
+      let (subNum', letter'?) ←
+        if numNode'.getNumArgs == 0 then
+          let r := mkAuto' counter
+          counter := counter + 1
+          pure r
+        else
+          let raw := numNode'[0]
+          match atlasNumToString? raw with
+          | none => throwErrorAt raw "atlas result: malformed sub-number"
+          | some s =>
+            let l? := parseLetterSuffix? parentNum s
+            if let some l := l? then
+              let idx := l.toNat - 'a'.toNat
+              counter := max counter (idx + 1)
+            pure (s, l?)
+      let name'? : Option String ←
+        if nameNode'.getNumArgs == 0 then pure none
+        else
+          match nameNode'[0].isStrLit? with
+          | some s => pure (some s)
+          | none   => throwErrorAt nameNode' "atlas result: expected string literal for name"
+      let as'? : Option Ident :=
+        if asNode'.getNumArgs == 0 then none
+        else some ⟨asNode'[1]⟩
+      let dummyTy : Term ← `(True)
+      let dummyBody : Term ← `(trivial)
+      metas := metas.push {
+        subNum := subNum', letter? := letter'?, name? := name'?
+        kind? := some whereKind
+        as? := as'?
+        preface? := pendingPreface
+        notes?   := pendingNotes
+        binders := binders'
+        ty := dummyTy, body := dummyBody
+        structureFields? := some whereFields
+        extends?         := extends'?
+        whereKind?       := some whereKind
+        origStx := tac
+      }
+      pendingPreface := none
+      pendingNotes := none
+      continue
     if tac.getKind != ``atlasResultTac then
       newTacs := newTacs.push ⟨tac⟩
       continue
@@ -679,7 +771,11 @@ private def processClaimsTactics
       as? := as?
       preface? := pendingPreface
       notes?   := pendingNotes
-      binders := binders, ty := ty, body := body, origStx := tac
+      binders := binders, ty := ty, body := body
+      structureFields? := none
+      extends?         := none
+      whereKind?       := none
+      origStx := tac
     }
     -- Consume pending modifiers — they apply to this result only.
     pendingPreface := none
@@ -913,8 +1009,30 @@ private def elabPhase3
       -- precedence over the parent's kind. Defaults to parent for
       -- existing Phase 3 decls where every sub-result inherits.
       let subKind := m.kind?.getD kind
+      -- Structure-path emission (`result structure/class … where …`):
+      -- emit a structure/class decl directly, bypassing the
+      -- expandAtlasDef/Abbrev/Theorem switches that all end in
+      -- `: ty := body`.
       let subCmd ← liftMacroM <|
-        if isDefKindV2 subKind then
+        if let some fields := m.structureFields? then
+          let subIdent : Ident :=
+            mkIdentFrom subTitleStx.raw (Name.mkSimple subTitleStr)
+          let subKindLit := Syntax.mkStrLit subKind
+          let subNumLit  := Syntax.mkStrLit m.subNum
+          match m.extends?, subKind with
+          | some ext, "class" =>
+            `(@[atlas $subKindLit $subNumLit $subTitleStx]
+              class $subIdent:ident $subAllBinders* $ext:extends where $fields:structFields)
+          | some ext, _ =>
+            `(@[atlas $subKindLit $subNumLit $subTitleStx]
+              structure $subIdent:ident $subAllBinders* $ext:extends where $fields:structFields)
+          | none, "class" =>
+            `(@[atlas $subKindLit $subNumLit $subTitleStx]
+              class $subIdent:ident $subAllBinders* where $fields:structFields)
+          | none, _ =>
+            `(@[atlas $subKindLit $subNumLit $subTitleStx]
+              structure $subIdent:ident $subAllBinders* where $fields:structFields)
+        else if isDefKindV2 subKind then
           expandAtlasDef subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
         else if isAbbrevKindV2 subKind then
           expandAtlasAbbrev subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
@@ -947,7 +1065,10 @@ private def elabPhase3
       -- Atlas-number alias (e.g., «1.1.B.a») — same as the shared-
       -- prefix branch's loop below. Skipped when the title falls back
       -- to the atlas number (already that decl's name).
-      if subTitleStr != m.subNum then
+      -- Skipped for structure/class results — they don't have a
+      -- `: ty := body` shape to project from, and the `as` clause
+      -- already handles the friendly name via eta-expansion.
+      if subTitleStr != m.subNum ∧ m.structureFields?.isNone then
         let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
         let mut titleApplied : Term := titleIdent
         for b in sectionBinders do

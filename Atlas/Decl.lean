@@ -57,6 +57,7 @@ level. -/
 
 scoped syntax (name := atlasResultTac)
   "result" (ppSpace atlasKindLit)? (ppSpace atlasNumLit)? (ppSpace str)?
+    (" as " ident)?
     (ppSpace bracketedBinder)* " : " term " := " term : tactic
 
 @[tactic atlasResultTac]
@@ -92,6 +93,26 @@ scoped syntax (name := atlasVariablesTac)
 @[tactic atlasVariablesTac]
 def elabAtlasVariablesStub : Lean.Elab.Tactic.Tactic := fun _ =>
   throwError "atlas `variables`: only valid directly inside an `atlas section … claims := by …` block, before any `result`"
+
+/-- Per-result `preface "…"` modifier — attaches the book-quote preface
+    to the NEXT `result` line. Lets each sub-result carry its own
+    paragraph of book prose verbatim, mirroring the structure of an
+    `atlas <kind> 1.1.X := … preface "…" …` decl. -/
+scoped syntax (name := atlasResultPrefaceTac)
+  "preface" str : tactic
+
+@[tactic atlasResultPrefaceTac]
+def elabAtlasResultPrefaceStub : Lean.Elab.Tactic.Tactic := fun _ =>
+  throwError "atlas `preface`: only valid directly inside an `atlas section … claims := by …` block, before a `result`"
+
+/-- Per-result `notes "…"` modifier — same shape as `preface`, but
+    feeds the sub-result's authorial-notes field. -/
+scoped syntax (name := atlasResultNotesTac)
+  "notes" str : tactic
+
+@[tactic atlasResultNotesTac]
+def elabAtlasResultNotesStub : Lean.Elab.Tactic.Tactic := fun _ =>
+  throwError "atlas `notes`: only valid directly inside an `atlas section … claims := by …` block, before a `result`"
 
 -- Tell Lean's `linter.unreachableTactic` to NOT recurse into the
 -- bodies of our atlas decl commands. Phase 3's `result` tactic is a
@@ -202,6 +223,27 @@ private def atlasLookupAnyKind (env : Environment) (number : String) :
       acc ++ names.map (fun n => (kind, n))
     else acc
 
+/-- Build an eta-expanded alias decl `<targetName>` whose body delegates
+    to `<sourceName>`. Reads the source's type, telescopes its foralls,
+    and emits `def target := fun args => source args` — preserves the
+    source's calling convention (implicits stay implicit) and avoids
+    the typeclass-stuck error you get from `def target := source` when
+    source has typeclass implicits Lean can't synth at the def site.
+
+    Shared by `atlas alias` and by inline `result … as <ident>`. -/
+private def emitEtaAlias (sourceName targetName : Name) : CommandElabM Unit :=
+  liftTermElabM do
+    let sourceConst ← getConstInfo sourceName
+    let sourceLevels := sourceConst.levelParams.map Level.param
+    let sourceType := sourceConst.type
+    let value ← Meta.forallTelescope sourceType fun args _body =>
+      Meta.mkLambdaFVars args (mkAppN (mkConst sourceName sourceLevels) args)
+    let constVal : ConstantVal :=
+      ⟨targetName, sourceConst.levelParams, sourceType⟩
+    let defnVal : DefinitionVal :=
+      ⟨constVal, value, ReducibilityHints.abbrev, DefinitionSafety.safe, [targetName]⟩
+    addAndCompile (Declaration.defnDecl defnVal)
+
 @[command_elab atlasAlias]
 def elabAtlasAlias : CommandElab := fun stx => do
   -- Layout: [0] "atlas" [1] "alias" [2] (atlasKindLit)? [3] atlasNumLit
@@ -227,22 +269,8 @@ def elabAtlasAlias : CommandElab := fun stx => do
     let kindDesc := kindOpt.getD "<any-kind>"
     throwError s!"atlas alias: no {kindDesc} tagged `{numStr}` found"
   | [(kind, sourceName)] =>
-    -- Build the alias by eta-expanding the source: read the source's
-    -- type, telescope its foralls, and emit `def target := fun args =>
-    -- source args`. This preserves the source's calling convention
-    -- (implicits stay implicit) and avoids the typeclass-stuck error
-    -- you get from `def target := source` when source's type has
-    -- typeclass implicits Lean can't synth at the def site.
     let targetName := target.getId
-    liftTermElabM do
-      let sourceConst ← getConstInfo sourceName
-      let sourceLevels := sourceConst.levelParams.map Level.param
-      let sourceType := sourceConst.type
-      let value ← Meta.forallTelescope sourceType fun args _body =>
-        Meta.mkLambdaFVars args (mkAppN (mkConst sourceName sourceLevels) args)
-      let constVal : ConstantVal := ⟨targetName, sourceConst.levelParams, sourceType⟩
-      let defnVal : DefinitionVal := ⟨constVal, value, ReducibilityHints.abbrev, DefinitionSafety.safe, [targetName]⟩
-      addAndCompile (Declaration.defnDecl defnVal)
+    emitEtaAlias sourceName targetName
     let edge : AliasEdge := {
       sourceKind := kind
       sourceNum := numStr
@@ -395,6 +423,17 @@ private structure ResultMeta where
       parent is `atlas section` (heterogeneous sub-results) or when the
       user wants a single sub-result to differ from its siblings. -/
   kind?   : Option String
+  /-- `result … as <ident> …` — inline alias clause. When set, an alias
+      decl named `<ident>` is emitted right after the result's main decl,
+      so subsequent sub-results in the same `claims := by` block can
+      reference the friendly name (e.g. `Functor.Full` used by a later
+      `is full` macro expansion). Same eta-expansion as `atlas alias`. -/
+  as?     : Option Ident
+  /-- Per-result preface from a preceding `preface "…"` line. Captured
+      into the sub-result's `CommentaryBlock`. -/
+  preface? : Option String
+  /-- Per-result notes from a preceding `notes "…"` line. -/
+  notes?   : Option String
   binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder
   ty      : Term
   body    : Term         -- user's `:= body` literal, pre-with_atlas_panels wrapping
@@ -487,6 +526,10 @@ private def processClaimsTactics
   -- subsequent ones overwrite. Spliced into each sub-result's emission
   -- alongside section variables.
   let mut blockVars : TSyntaxArray ``Lean.Parser.Term.bracketedBinder := #[]
+  -- Pending preface / notes from preceding `preface "…"` / `notes "…"`
+  -- modifier tacs. Consumed (cleared) by the next `result`.
+  let mut pendingPreface : Option String := none
+  let mut pendingNotes   : Option String := none
   for tac in tacs do
     if tac.getKind == ``atlasVariablesTac then
       -- Layout: [0] "variables" [1] (bracketedBinder)*
@@ -495,6 +538,17 @@ private def processClaimsTactics
       blockVars := vbinders
       -- Don't push into newTacs — the `variables` line has no tactic
       -- semantics; it's purely meta-level binder collection.
+      continue
+    if tac.getKind == ``atlasResultPrefaceTac then
+      -- Layout: [0] "preface" [1] str
+      match tac[1].isStrLit? with
+      | some s => pendingPreface := some s
+      | none   => throwErrorAt tac[1] "atlas preface: expected string literal"
+      continue
+    if tac.getKind == ``atlasResultNotesTac then
+      match tac[1].isStrLit? with
+      | some s => pendingNotes := some s
+      | none   => throwErrorAt tac[1] "atlas notes: expected string literal"
       continue
     if tac.getKind == ``atlasAlternateTac then
       -- Layout: [0] "alternate" [1] (atlasNumLit)? [2] (str)? [3] ":=" [4] body
@@ -544,22 +598,28 @@ private def processClaimsTactics
       newTacs := newTacs.push ⟨tac⟩
       continue
     -- Layout: [0] "result" [1] (atlasKindLit)? [2] (atlasNumLit)?
-    --         [3] (str)? [4] (bracketedBinder)*
-    --         [5] ":" [6] type [7] ":=" [8] body
+    --         [3] (str)? [4] ("as" ident)? [5] (bracketedBinder)*
+    --         [6] ":" [7] type [8] ":=" [9] body
     let kindNode := tac[1]
     let numNode  := tac[2]
     let nameNode := tac[3]
-    let binderNode := tac[4]
+    let asNode   := tac[4]
+    let binderNode := tac[5]
     let binders : TSyntaxArray ``Lean.Parser.Term.bracketedBinder :=
       binderNode.getArgs.filterMap fun s =>
         if isBracketedBinderKind s.getKind then some ⟨s⟩ else none
-    let ty   : Term := ⟨tac[6]⟩
-    let body : Term := ⟨tac[8]⟩
+    let ty   : Term := ⟨tac[7]⟩
+    let body : Term := ⟨tac[9]⟩
     let resultKind? : Option String ←
       if kindNode.getNumArgs == 0 then pure none
       else match atlasKindToString? kindNode[0] with
         | some s => pure (some s)
         | none   => throwErrorAt kindNode "atlas result: malformed kind word"
+    -- asNode shape when present: [0] "as" [1] ident. When absent the
+    -- option block has 0 args.
+    let as? : Option Ident :=
+      if asNode.getNumArgs == 0 then none
+      else some ⟨asNode[1]⟩
     let mkAuto : Nat → String × Option Char := fun n =>
       let l := letterFromIndex n
       (s!"{parentNum}.{l}", some l)
@@ -616,8 +676,14 @@ private def processClaimsTactics
     metas := metas.push {
       subNum := subNum, letter? := letter?, name? := name?
       kind? := resultKind?
+      as? := as?
+      preface? := pendingPreface
+      notes?   := pendingNotes
       binders := binders, ty := ty, body := body, origStx := tac
     }
+    -- Consume pending modifiers — they apply to this result only.
+    pendingPreface := none
+    pendingNotes := none
   return (metas, alternates, newTacs, indices, blockVars)
 
 /-- ∀-close `ty` over `binders`. Empty binders → `ty` unchanged. -/
@@ -814,7 +880,7 @@ private def elabPhase3
         targetKind := kind, targetNum := m.subNum
         externalTarget? := none, bookPage? := none, bookEnd? := none
         displayName? := m.name?, aliasList := #[], aliasRefs := #[]
-        bookPreface? := none, authorNotes? := none, tagList := #[]
+        bookPreface? := m.preface?, authorNotes? := m.notes?, tagList := #[]
         suppressed := false
         resultLineStart? := resStart?
         resultLineEnd?   := resEnd?
@@ -855,6 +921,29 @@ private def elabPhase3
         else
           expandAtlasTheorem subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
       elabCommand subCmd
+      -- Inline `as <ident>` alias — emitted right after the result's
+      -- main decl so subsequent sub-results in the same claims block
+      -- can reference the friendly name. Same eta-expansion as
+      -- `atlas alias`, plus registration in `atlasAliasExt` so the
+      -- dump pipeline sees the alias edge.
+      if let some asIdent := m.as? then
+        let ns ← getCurrNamespace
+        let sourceName := ns ++ Name.mkSimple subTitleStr
+        -- Place at root. Scoped macro_rules using the same ident in
+        -- their RHS may bind at definition-time to root (if the alias
+        -- doesn't exist yet) or to the current namespace (if it does).
+        -- Putting the alias at root accommodates the common case of
+        -- macro_rules declared BEFORE the section that creates the
+        -- alias. (See `docs/atlas_section.md` for the call-site
+        -- convention.)
+        let targetName := asIdent.getId
+        emitEtaAlias sourceName targetName
+        let edge : AliasEdge := {
+          sourceKind := subKind
+          sourceNum  := m.subNum
+          targetName := targetName
+        }
+        modifyEnv (atlasAliasExt.addEntry · edge)
       -- Atlas-number alias (e.g., «1.1.B.a») — same as the shared-
       -- prefix branch's loop below. Skipped when the title falls back
       -- to the atlas number (already that decl's name).
@@ -862,6 +951,15 @@ private def elabPhase3
         let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
         let mut titleApplied : Term := titleIdent
         for b in sectionBinders do
+          if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
+            for arg in b.raw[1].getArgs do
+              if arg.isIdent then
+                titleApplied ← `($titleApplied $(⟨arg⟩))
+        -- Apply block-scoped `variables (…)*` explicit binders. These
+        -- are part of the source decl's signature (spliced into
+        -- `subAllBinders` above) so the title alias must thread them
+        -- through positionally too.
+        for b in blockVars do
           if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
             for arg in b.raw[1].getArgs do
               if arg.isIdent then

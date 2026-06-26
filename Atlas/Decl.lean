@@ -967,6 +967,18 @@ private def elabPhase3
       else
         `(⟨$subRefs,*⟩)
   if !hasSharedPrefix then
+    -- Two-pass emission for incremental command reuse (see `Note
+    -- [Incremental Macros]` in Lean.Elab.Command). Pass 1 builds all
+    -- sub-result command syntax (pure, no env effects). Pass 2 sets
+    -- up a `MacroExpandedSnapshot` so each sub-result's `elabCommand`
+    -- call gets its own snap promise — Lean's def/theorem elab uses
+    -- the snap for tactic-snapshot reuse, so edits to atlas-section
+    -- metadata (preface / notes / etc.) re-run the outer command but
+    -- skip proof re-elaboration on each unchanged sub-result.
+    let mut subCmds : Array Syntax := #[]
+    let mut perMeta :
+        Array (CommentaryBlock × TSyntaxArray ``Lean.Parser.Term.bracketedBinder ×
+               String × TSyntax `str × String × Term × Option (Option Nat × Option Nat)) := #[]
     for m in metas do
       let (resStart?, resEnd?) := match m.origStx.getRange? with
         | some r => (some (fileMap.toPosition r.start).line,
@@ -981,7 +993,6 @@ private def elabPhase3
         resultLineStart? := resStart?
         resultLineEnd?   := resEnd?
       }
-      modifyEnv (atlasCommentaryExt.addEntry · subBlock)
       let numLit := Syntax.mkStrLit m.subNum
       let wrappedBody : Term ← liftMacroM <| match m.body with
         | `(by $bodyTacs:tacticSeq) =>
@@ -990,29 +1001,11 @@ private def elabPhase3
             `(by with_atlas_panels $kindLit $numLit exact $(m.body))
       let subTitleStr := m.name?.getD m.subNum
       let subTitleStx : TSyntax `str := Syntax.mkStrLit subTitleStr
-      -- Combine section binders (auto-included from `variable`) with
-      -- the per-result binders the user wrote on the `result` line.
-      -- Per-result binders go LAST so the result's type can reference
-      -- them; section vars they depend on come first. When sectionBinders
-      -- is all-implicit, drop it and let Lean's auto-include handle it
-      -- (see `hasExplicitSectionVars` comment above).
       let subAllBinders :=
         let base := if hasExplicitSectionVars then sectionBinders ++ m.binders
                     else m.binders
-        -- `variables (…)*` binders precede per-result binders so the
-        -- result's type can reference them. They're spliced explicitly
-        -- here (not relying on Lean auto-include) because the user
-        -- typed them inside the claims block — outside file-level
-        -- `variable` scope — so auto-include wouldn't find them.
         blockVars ++ base
-      -- Per-result kind override (`result definition "…" …`) takes
-      -- precedence over the parent's kind. Defaults to parent for
-      -- existing Phase 3 decls where every sub-result inherits.
       let subKind := m.kind?.getD kind
-      -- Structure-path emission (`result structure/class … where …`):
-      -- emit a structure/class decl directly, bypassing the
-      -- expandAtlasDef/Abbrev/Theorem switches that all end in
-      -- `: ty := body`.
       let subCmd ← liftMacroM <|
         if let some fields := m.structureFields? then
           let subIdent : Ident :=
@@ -1038,45 +1031,94 @@ private def elabPhase3
           expandAtlasAbbrev subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
         else
           expandAtlasTheorem subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
-      elabCommand subCmd
-      -- Guard both alias paths on the source decl actually making it
-      -- into the env. If `elabCommand subCmd` errored (e.g. the
-      -- result's type didn't typecheck), the source isn't registered
-      -- and both `emitEtaAlias` (via `getConstInfo`) and the title
-      -- alias's macro-spliced reference would cascade into a noisy
-      -- "Unknown identifier `«long title»`" error pointing at the
-      -- section's `:=` rather than the real failure site.
+      subCmds := subCmds.push subCmd
+      perMeta := perMeta.push (subBlock, subAllBinders, subKind, subTitleStx, subTitleStr, m.ty, none)
+    -- Snap setup: resolve the section's MacroExpandedSnapshot with one
+    -- promise per sub-command. Old snapshots (from prior elaborations)
+    -- get matched per-position for reuse.
+    let snap? := (← read).snap?
+    let stxNewExpansion : Syntax := mkNullNode subCmds
+    let mut cmdPromises : Array (IO.Promise Lean.Language.DynamicSnapshot) := #[]
+    let mut oldSnapForReuse? : Option Lean.Elab.Command.MacroExpandedSnapshot := none
+    let mut oldCmds? : Option (Array Syntax) := none
+    let macroDeclName : Name := `Atlas.atlasSection
+    if let some snap := snap? then
+      let nextMacroScope := (← get).nextMacroScope
+      let hasTraces := (← getTraceState).traces.size > 0
+      oldSnapForReuse? := do
+        let oldSnap ← snap.old?
+        let oldSnap ← oldSnap.val.get.toTyped? Lean.Elab.Command.MacroExpandedSnapshot
+        guard <| oldSnap.macroDecl == macroDeclName
+        guard <| oldSnap.newNextMacroScope == nextMacroScope
+        guard <| !oldSnap.hasTraces && !hasTraces
+        return oldSnap
+      if snap.old?.isSome && oldSnapForReuse?.isNone then
+        snap.old?.forM (·.val.cancelRec)
+      oldCmds? := oldSnapForReuse?.map fun old =>
+        if old.newStx.isOfKind nullKind then old.newStx.getArgs else #[old.newStx]
+      let promises ← subCmds.mapM fun _ => IO.Promise.new
+      cmdPromises := promises
+      let cancelTk? := (← read).cancelTk?
+      snap.new.resolve <| .ofTyped {
+        diagnostics := .empty
+        macroDecl := macroDeclName
+        newStx := stxNewExpansion
+        newNextMacroScope := nextMacroScope
+        hasTraces
+        next := Array.zipWith (fun cmdPromise cmd =>
+          { stx? := some cmd, task := cmdPromise.resultD default, cancelTk? })
+          promises subCmds
+        : Lean.Elab.Command.MacroExpandedSnapshot
+      }
+    -- Pass 2: emit each sub-result with snap reader (if available) so
+    -- proof bodies snapshot individually. Title alias + as alias stay
+    -- inline — they're cheap and don't have proof elab.
+    let mut reusedCmds : Bool := true
+    let opts ← getOptions
+    let mut i : Nat := 0
+    for m in metas do
+      let (subBlock, subAllBinders, subKind, _subTitleStx, subTitleStr, mTy, _) := perMeta[i]!
+      modifyEnv (atlasCommentaryExt.addEntry · subBlock)
+      let subCmd := subCmds[i]!
+      let oldCmd? : Option Syntax := oldCmds?.bind (·[i]?)
+      match cmdPromises[i]? with
+      | some cmdPromise =>
+        let oldSnapTask : Option (Lean.Language.SyntaxGuarded (Lean.Language.SnapshotTask Lean.Language.DynamicSnapshot)) := do
+          guard reusedCmds
+          let old ← oldSnapForReuse?
+          return { stx := (← oldCmd?), val := (← old.next[i]?) }
+        withReader ({ · with snap? := some {
+          new := cmdPromise
+          old? := oldSnapTask
+        } }) do
+          if oldSnapForReuse?.isSome && (← read).snap?.isNone then
+            oldSnapForReuse?.bind (·.next[i]?) |>.forM (·.cancelRec)
+          elabCommand subCmd
+          cmdPromise.resolve default
+        reusedCmds := reusedCmds && oldCmd?.any (·.eqWithInfoAndTraceReuse opts subCmd)
+      | none =>
+        elabCommand subCmd
+      -- Guard alias paths on the source decl actually landing in env.
+      -- Skipped when the result body's type errored out — keeps the
+      -- diagnostic focused on the real failure instead of cascading
+      -- into "Unknown identifier `«long title»`".
       let sourceQualifiedName := (← getCurrNamespace) ++ Name.mkSimple subTitleStr
       let sourceLanded := (← getEnv).contains sourceQualifiedName
-      -- Inline `as <ident>` alias — emitted right after the result's
-      -- main decl so subsequent sub-results in the same claims block
-      -- can reference the friendly name. Same eta-expansion as
-      -- `atlas alias`, plus registration in `atlasAliasExt` so the
-      -- dump pipeline sees the alias edge.
+      -- Inline `as <ident>` alias.
       if sourceLanded then
         if let some asIdent := m.as? then
           let sourceName := sourceQualifiedName
-          -- Place at root. Scoped macro_rules using the same ident in
-          -- their RHS may bind at definition-time to root (if the alias
-          -- doesn't exist yet) or to the current namespace (if it does).
-          -- Putting the alias at root accommodates the common case of
-          -- macro_rules declared BEFORE the section that creates the
-          -- alias. (See `docs/atlas_section.md` for the call-site
-          -- convention.)
           let targetName := asIdent.getId
-          emitEtaAlias sourceName targetName
-          let edge : AliasEdge := {
-            sourceKind := subKind
-            sourceNum  := m.subNum
-            targetName := targetName
-          }
-          modifyEnv (atlasAliasExt.addEntry · edge)
-      -- Atlas-number alias (e.g., «1.1.B.a») — same as the shared-
-      -- prefix branch's loop below. Skipped when the title falls back
-      -- to the atlas number (already that decl's name).
-      -- Skipped for structure/class results — they don't have a
-      -- `: ty := body` shape to project from, and the `as` clause
-      -- already handles the friendly name via eta-expansion.
+          unless (← getEnv).contains targetName do
+            emitEtaAlias sourceName targetName
+            let edge : AliasEdge := {
+              sourceKind := subKind
+              sourceNum  := m.subNum
+              targetName := targetName
+            }
+            modifyEnv (atlasAliasExt.addEntry · edge)
+      -- Atlas-number alias (e.g., «1.1.B.a»). Skipped when the title
+      -- IS the atlas number, and for structure/class results.
       if sourceLanded ∧ subTitleStr != m.subNum ∧ m.structureFields?.isNone then
         let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
         let mut titleApplied : Term := titleIdent
@@ -1085,28 +1127,26 @@ private def elabPhase3
             for arg in b.raw[1].getArgs do
               if arg.isIdent then
                 titleApplied ← `($titleApplied $(⟨arg⟩))
-        -- Apply block-scoped `variables (…)*` explicit binders. These
-        -- are part of the source decl's signature (spliced into
-        -- `subAllBinders` above) so the title alias must thread them
-        -- through positionally too.
         for b in blockVars do
           if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
             for arg in b.raw[1].getArgs do
               if arg.isIdent then
                 titleApplied ← `($titleApplied $(⟨arg⟩))
-        -- Apply per-result binders' explicit args too.
         for b in m.binders do
           if b.raw.getKind == ``Lean.Parser.Term.explicitBinder then
             for arg in b.raw[1].getArgs do
               if arg.isIdent then
                 titleApplied ← `($titleApplied $(⟨arg⟩))
         let aliasIdent := mkIdent (Name.mkSimple m.subNum)
-        let aliasCmd ←
-          if isDefKindV2 subKind ∨ isAbbrevKindV2 subKind then
-            `(def $aliasIdent $subAllBinders* : $(m.ty) := $titleApplied)
-          else
-            `(theorem $aliasIdent $subAllBinders* : $(m.ty) := $titleApplied)
-        elabCommand aliasCmd
+        let aliasName := (← getCurrNamespace) ++ aliasIdent.getId
+        unless (← getEnv).contains aliasName do
+          let aliasCmd ←
+            if isDefKindV2 subKind ∨ isAbbrevKindV2 subKind then
+              `(def $aliasIdent $subAllBinders* : $mTy := $titleApplied)
+            else
+              `(theorem $aliasIdent $subAllBinders* : $mTy := $titleApplied)
+          elabCommand aliasCmd
+      i := i + 1
   -- Parent: shared-prefix path uses `#[]` (parent's body is a tactic
   -- block from the user's source with intact hygiene, so Lean's
   -- `variable` auto-includes correctly). Independent path uses

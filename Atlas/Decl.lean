@@ -967,18 +967,6 @@ private def elabPhase3
       else
         `(⟨$subRefs,*⟩)
   if !hasSharedPrefix then
-    -- Two-pass emission for incremental command reuse (see `Note
-    -- [Incremental Macros]` in Lean.Elab.Command). Pass 1 builds all
-    -- sub-result command syntax (pure, no env effects). Pass 2 sets
-    -- up a `MacroExpandedSnapshot` so each sub-result's `elabCommand`
-    -- call gets its own snap promise — Lean's def/theorem elab uses
-    -- the snap for tactic-snapshot reuse, so edits to atlas-section
-    -- metadata (preface / notes / etc.) re-run the outer command but
-    -- skip proof re-elaboration on each unchanged sub-result.
-    let mut subCmds : Array Syntax := #[]
-    let mut perMeta :
-        Array (CommentaryBlock × TSyntaxArray ``Lean.Parser.Term.bracketedBinder ×
-               String × TSyntax `str × String × Term × Option (Option Nat × Option Nat)) := #[]
     for m in metas do
       let (resStart?, resEnd?) := match m.origStx.getRange? with
         | some r => (some (fileMap.toPosition r.start).line,
@@ -993,6 +981,7 @@ private def elabPhase3
         resultLineStart? := resStart?
         resultLineEnd?   := resEnd?
       }
+      modifyEnv (atlasCommentaryExt.addEntry · subBlock)
       let numLit := Syntax.mkStrLit m.subNum
       let wrappedBody : Term ← liftMacroM <| match m.body with
         | `(by $bodyTacs:tacticSeq) =>
@@ -1031,73 +1020,7 @@ private def elabPhase3
           expandAtlasAbbrev subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
         else
           expandAtlasTheorem subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
-      subCmds := subCmds.push subCmd
-      perMeta := perMeta.push (subBlock, subAllBinders, subKind, subTitleStx, subTitleStr, m.ty, none)
-    -- Snap setup: resolve the section's MacroExpandedSnapshot with one
-    -- promise per sub-command. Old snapshots (from prior elaborations)
-    -- get matched per-position for reuse.
-    let snap? := (← read).snap?
-    let stxNewExpansion : Syntax := mkNullNode subCmds
-    let mut cmdPromises : Array (IO.Promise Lean.Language.DynamicSnapshot) := #[]
-    let mut oldSnapForReuse? : Option Lean.Elab.Command.MacroExpandedSnapshot := none
-    let mut oldCmds? : Option (Array Syntax) := none
-    let macroDeclName : Name := `Atlas.atlasSection
-    if let some snap := snap? then
-      let nextMacroScope := (← get).nextMacroScope
-      let hasTraces := (← getTraceState).traces.size > 0
-      oldSnapForReuse? := do
-        let oldSnap ← snap.old?
-        let oldSnap ← oldSnap.val.get.toTyped? Lean.Elab.Command.MacroExpandedSnapshot
-        guard <| oldSnap.macroDecl == macroDeclName
-        guard <| oldSnap.newNextMacroScope == nextMacroScope
-        guard <| !oldSnap.hasTraces && !hasTraces
-        return oldSnap
-      if snap.old?.isSome && oldSnapForReuse?.isNone then
-        snap.old?.forM (·.val.cancelRec)
-      oldCmds? := oldSnapForReuse?.map fun old =>
-        if old.newStx.isOfKind nullKind then old.newStx.getArgs else #[old.newStx]
-      let promises ← subCmds.mapM fun _ => IO.Promise.new
-      cmdPromises := promises
-      let cancelTk? := (← read).cancelTk?
-      snap.new.resolve <| .ofTyped {
-        diagnostics := .empty
-        macroDecl := macroDeclName
-        newStx := stxNewExpansion
-        newNextMacroScope := nextMacroScope
-        hasTraces
-        next := Array.zipWith (fun cmdPromise cmd =>
-          { stx? := some cmd, task := cmdPromise.resultD default, cancelTk? })
-          promises subCmds
-        : Lean.Elab.Command.MacroExpandedSnapshot
-      }
-    -- Pass 2: emit each sub-result with snap reader (if available) so
-    -- proof bodies snapshot individually. Title alias + as alias stay
-    -- inline — they're cheap and don't have proof elab.
-    let mut reusedCmds : Bool := true
-    let opts ← getOptions
-    let mut i : Nat := 0
-    for m in metas do
-      let (subBlock, subAllBinders, subKind, _subTitleStx, subTitleStr, mTy, _) := perMeta[i]!
-      modifyEnv (atlasCommentaryExt.addEntry · subBlock)
-      let subCmd := subCmds[i]!
-      let oldCmd? : Option Syntax := oldCmds?.bind (·[i]?)
-      match cmdPromises[i]? with
-      | some cmdPromise =>
-        let oldSnapTask : Option (Lean.Language.SyntaxGuarded (Lean.Language.SnapshotTask Lean.Language.DynamicSnapshot)) := do
-          guard reusedCmds
-          let old ← oldSnapForReuse?
-          return { stx := (← oldCmd?), val := (← old.next[i]?) }
-        withReader ({ · with snap? := some {
-          new := cmdPromise
-          old? := oldSnapTask
-        } }) do
-          if oldSnapForReuse?.isSome && (← read).snap?.isNone then
-            oldSnapForReuse?.bind (·.next[i]?) |>.forM (·.cancelRec)
-          elabCommand subCmd
-          cmdPromise.resolve default
-        reusedCmds := reusedCmds && oldCmd?.any (·.eqWithInfoAndTraceReuse opts subCmd)
-      | none =>
-        elabCommand subCmd
+      elabCommand subCmd
       -- Guard alias paths on the source decl actually landing in env.
       -- Skipped when the result body's type errored out — keeps the
       -- diagnostic focused on the real failure instead of cascading
@@ -1109,14 +1032,13 @@ private def elabPhase3
         if let some asIdent := m.as? then
           let sourceName := sourceQualifiedName
           let targetName := asIdent.getId
-          unless (← getEnv).contains targetName do
-            emitEtaAlias sourceName targetName
-            let edge : AliasEdge := {
-              sourceKind := subKind
-              sourceNum  := m.subNum
-              targetName := targetName
-            }
-            modifyEnv (atlasAliasExt.addEntry · edge)
+          emitEtaAlias sourceName targetName
+          let edge : AliasEdge := {
+            sourceKind := subKind
+            sourceNum  := m.subNum
+            targetName := targetName
+          }
+          modifyEnv (atlasAliasExt.addEntry · edge)
       -- Atlas-number alias (e.g., «1.1.B.a»). Skipped when the title
       -- IS the atlas number, and for structure/class results.
       if sourceLanded ∧ subTitleStr != m.subNum ∧ m.structureFields?.isNone then
@@ -1138,15 +1060,12 @@ private def elabPhase3
               if arg.isIdent then
                 titleApplied ← `($titleApplied $(⟨arg⟩))
         let aliasIdent := mkIdent (Name.mkSimple m.subNum)
-        let aliasName := (← getCurrNamespace) ++ aliasIdent.getId
-        unless (← getEnv).contains aliasName do
-          let aliasCmd ←
-            if isDefKindV2 subKind ∨ isAbbrevKindV2 subKind then
-              `(def $aliasIdent $subAllBinders* : $mTy := $titleApplied)
-            else
-              `(theorem $aliasIdent $subAllBinders* : $mTy := $titleApplied)
-          elabCommand aliasCmd
-      i := i + 1
+        let aliasCmd ←
+          if isDefKindV2 subKind ∨ isAbbrevKindV2 subKind then
+            `(def $aliasIdent $subAllBinders* : $(m.ty) := $titleApplied)
+          else
+            `(theorem $aliasIdent $subAllBinders* : $(m.ty) := $titleApplied)
+        elabCommand aliasCmd
   -- Parent: shared-prefix path uses `#[]` (parent's body is a tactic
   -- block from the user's source with intact hygiene, so Lean's
   -- `variable` auto-includes correctly). Independent path uses

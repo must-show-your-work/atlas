@@ -1039,36 +1039,45 @@ private def elabPhase3
         else
           expandAtlasTheorem subKind m.subNum subTitleStx subAllBinders none m.ty wrappedBody
       elabCommand subCmd
+      -- Guard both alias paths on the source decl actually making it
+      -- into the env. If `elabCommand subCmd` errored (e.g. the
+      -- result's type didn't typecheck), the source isn't registered
+      -- and both `emitEtaAlias` (via `getConstInfo`) and the title
+      -- alias's macro-spliced reference would cascade into a noisy
+      -- "Unknown identifier `«long title»`" error pointing at the
+      -- section's `:=` rather than the real failure site.
+      let sourceQualifiedName := (← getCurrNamespace) ++ Name.mkSimple subTitleStr
+      let sourceLanded := (← getEnv).contains sourceQualifiedName
       -- Inline `as <ident>` alias — emitted right after the result's
       -- main decl so subsequent sub-results in the same claims block
       -- can reference the friendly name. Same eta-expansion as
       -- `atlas alias`, plus registration in `atlasAliasExt` so the
       -- dump pipeline sees the alias edge.
-      if let some asIdent := m.as? then
-        let ns ← getCurrNamespace
-        let sourceName := ns ++ Name.mkSimple subTitleStr
-        -- Place at root. Scoped macro_rules using the same ident in
-        -- their RHS may bind at definition-time to root (if the alias
-        -- doesn't exist yet) or to the current namespace (if it does).
-        -- Putting the alias at root accommodates the common case of
-        -- macro_rules declared BEFORE the section that creates the
-        -- alias. (See `docs/atlas_section.md` for the call-site
-        -- convention.)
-        let targetName := asIdent.getId
-        emitEtaAlias sourceName targetName
-        let edge : AliasEdge := {
-          sourceKind := subKind
-          sourceNum  := m.subNum
-          targetName := targetName
-        }
-        modifyEnv (atlasAliasExt.addEntry · edge)
+      if sourceLanded then
+        if let some asIdent := m.as? then
+          let sourceName := sourceQualifiedName
+          -- Place at root. Scoped macro_rules using the same ident in
+          -- their RHS may bind at definition-time to root (if the alias
+          -- doesn't exist yet) or to the current namespace (if it does).
+          -- Putting the alias at root accommodates the common case of
+          -- macro_rules declared BEFORE the section that creates the
+          -- alias. (See `docs/atlas_section.md` for the call-site
+          -- convention.)
+          let targetName := asIdent.getId
+          emitEtaAlias sourceName targetName
+          let edge : AliasEdge := {
+            sourceKind := subKind
+            sourceNum  := m.subNum
+            targetName := targetName
+          }
+          modifyEnv (atlasAliasExt.addEntry · edge)
       -- Atlas-number alias (e.g., «1.1.B.a») — same as the shared-
       -- prefix branch's loop below. Skipped when the title falls back
       -- to the atlas number (already that decl's name).
       -- Skipped for structure/class results — they don't have a
       -- `: ty := body` shape to project from, and the `as` clause
       -- already handles the friendly name via eta-expansion.
-      if subTitleStr != m.subNum ∧ m.structureFields?.isNone then
+      if sourceLanded ∧ subTitleStr != m.subNum ∧ m.structureFields?.isNone then
         let titleIdent : Term := ⟨mkIdent (Name.mkSimple subTitleStr)⟩
         let mut titleApplied : Term := titleIdent
         for b in sectionBinders do
